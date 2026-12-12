@@ -576,6 +576,17 @@ describe("sandboxed page", () => {
     expect(store.getState().nextRevision()).toBe(12);
   });
 
+  it("opening_raw_clears_an_info_notice_but_keeps_an_error", () => {
+    const { persistence } = setup();
+    persistence.setState({ notice: { kind: "info", text: "Opened flow.yaml" } });
+    persistence.getState().openRaw("flow");
+    expect(persistence.getState().notice).toBeNull(); // it would cover the window's buttons
+    const error = { kind: "error" as const, text: "Could not read flow.yaml" };
+    persistence.setState({ notice: error });
+    persistence.getState().openRaw("flow");
+    expect(persistence.getState().notice).toEqual(error);
+  });
+
   it("opening_text_is_a_clean_start", () => {
     const adapter = disk(yamlOf(10));
     const { store, persistence } = setup({ adapter, dirty: true });

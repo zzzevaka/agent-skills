@@ -1,14 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-
-const VIEWER = resolve(process.cwd(), "../../../skills/structured-flow/assets/flow-ui.html");
-const SCRIPTS = resolve(process.cwd(), "../../../skills/structured-flow/scripts");
-
-const validate = (path: string) =>
-  execFileSync("python3", [join(SCRIPTS, "validate.py"), "-p", path], { encoding: "utf-8" }).trim();
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { VIEWER, validate, workspace } from "./helpers";
 
 const FLOW = `name: demo
 goal: Demo goal
@@ -20,10 +13,6 @@ stages:
   - name: third
     prompt: Do the third thing
 `;
-
-function workspace(): string {
-  return mkdtempSync(join(tmpdir(), "structured-flow-e2e-"));
-}
 
 function flowFile(text = FLOW, name = "flow.yaml"): { folder: string; path: string } {
   const folder = workspace();
@@ -413,4 +402,38 @@ test("text typed in one stage stays with that stage when another is opened right
   expect(text).toContain("Do the first thing ZZZ");
   expect(text).toContain("Do the second thing");
   expect(text).not.toContain("second thing ZZZ");
+});
+
+test("the RAW window edits the flow without console or CSP errors", async ({ page }) => {
+  const { folder, problems } = await openFlow(page);
+  await page.getByRole("button", { name: "RAW", exact: true }).click();
+  const raw = page.getByRole("alertdialog", { name: "RAW" });
+  await expect(raw.getByRole("textbox", { name: "RAW text" })).toBeFocused();
+
+  await page.keyboard.press("ControlOrMeta+Home");
+  await page.keyboard.press("End");
+  await page.keyboard.type("-raw"); // the first line is `name: demo`
+  const unnamed = await page.$$eval('[role="alertdialog"] button', (buttons) =>
+    buttons
+      .filter((b) => !(b.getAttribute("aria-label") || b.textContent?.trim() || b.getAttribute("title")))
+      .map((b) => b.outerHTML),
+  );
+  expect(unnamed).toEqual([]);
+  await raw.getByRole("button", { name: "Apply" }).click();
+  await raw.getByRole("tab", { name: "JSON" }).click();
+  await expect(raw.locator(".cm-content")).toContainText('"name": "demo-raw"');
+  await raw.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("demo-raw");
+
+  const saved = await saveDownload(page, folder);
+  expect(validate(saved.path)).toContain("Flow file is valid");
+  expect(readFileSync(saved.path, "utf-8")).toContain("revision: 1");
+  expect(problems).toEqual([]);
+});
+
+test("the bottom bar fits a phone screen", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 760 });
+  await openFlow(page);
+  await expect(page.getByRole("button", { name: "RAW", exact: true })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
 });

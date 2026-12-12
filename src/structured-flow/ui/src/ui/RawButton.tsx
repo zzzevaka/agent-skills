@@ -14,7 +14,7 @@ function Raw({ api }: { api: StoreApi<PersistenceState> }) {
       onClick={() => api.getState().openRaw("flow")}
     >
       <FileCode aria-hidden="true" />
-      RAW
+      <span className="max-sm:sr-only">RAW</span>
     </Button>
   );
 }

@@ -107,7 +107,14 @@ visual field editor, next to the YAML source; either side updates the other.
 
 ![The visual schema editor beside the YAML definition](schema-editor.png)
 
+The **RAW** button in the bottom bar opens the whole flow file as text, in YAML or JSON,
+whichever you pick. Edit it or paste another version over it and click **Apply**: the window
+lists every problem first, and one **Undo** takes the change back. **Copy** and **Download**
+give you exactly what **Save** would write. If the text you paste has a higher `revision`, the
+next save continues from it, so an agent that holds an older one is still rejected.
+
 **New flow** starts a blank flow in the page; the first **Save** asks where to put the file.
+**Paste text** opens a flow from its YAML or JSON text instead of a file.
 
 **Saving.** Every save writes the next revision, like any script command, so an agent that
 still holds the previous revision is rejected instead of overwriting your changes.
@@ -121,9 +128,13 @@ still holds the previous revision is rejected instead of overwriting your change
 - In other browsers (Firefox, Safari) **Open file** loads the file for viewing and editing,
   and **Save** downloads it; put it in place of the original. Open the file again to see
   newer progress.
+- When the page runs inside another app (a sandboxed preview), the browser does not let it
+  write files. **Open file** and **Paste text** still work, and **Save** opens the RAW window:
+  **Copy** the text and put it in your flow file. **Download** works only where the app allows
+  it, and the page cannot tell, so it asks whether the file arrived.
 
-Limits: comments in a hand-written YAML file are not preserved when the page saves it,
-exactly as when the scripts rewrite it.
+Limits: comments in a hand-written YAML file are not preserved when the page saves it or
+applies RAW text, exactly as when the scripts rewrite it.
 
 ### How to run, from the page
 

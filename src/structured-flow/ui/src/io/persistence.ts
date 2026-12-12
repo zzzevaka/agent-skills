@@ -297,7 +297,8 @@ export function createPersistence(init: PersistenceInit): StoreApi<PersistenceSt
 
       cancelConfirm: () => set({ confirm: null }),
       dismissNotice: () => set({ notice: null }),
-      openRaw: (mode) => set({ raw: mode }),
+      // An info notice would cover the window's buttons; an error stays until it is dismissed.
+      openRaw: (mode) => set((s) => ({ raw: mode, notice: s.notice?.kind === "error" ? s.notice : null })),
       closeRaw: () => set({ raw: "closed" }),
 
       openText: (flow, format) => {
