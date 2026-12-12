@@ -6,6 +6,7 @@ import type { FlowState } from "../store/flowStore";
 import type { FlowFileAdapter } from "./adapter";
 import { LAST_FILE_KEY, blankInit, type Notice } from "./bootstrap";
 import type { Deps } from "./deps";
+import { basename, suggestedName } from "./fileName";
 
 export type { Deps };
 import { flowFromText, readFlowFrom } from "./readFlow";
@@ -19,6 +20,8 @@ export interface Confirmation {
   onConfirm(): Promise<void>;
 }
 
+export type RawMode = "flow" | "paste";
+
 export interface PersistenceState {
   adapter: FlowFileAdapter | null;
   fsSupported: boolean;
@@ -28,6 +31,8 @@ export interface PersistenceState {
   confirm: Confirmation | null;
   needsPermission: boolean;
   busy: boolean;
+  /** The RAW window: closed, showing the flow, or empty for pasting a new flow. */
+  raw: "closed" | RawMode;
   save(): Promise<void>;
   saveAs(): Promise<void>;
   newFlow(): Promise<void>;
@@ -36,6 +41,8 @@ export interface PersistenceState {
   resolveConflict(choice: ConflictChoice): Promise<void>;
   cancelConfirm(): void;
   dismissNotice(): void;
+  openRaw(mode: RawMode): void;
+  closeRaw(): void;
 }
 
 export interface PersistenceInit {
@@ -50,15 +57,6 @@ const message = (err: unknown) => (err instanceof Error ? err.message : String(e
 const isAbort = (err: unknown) =>
   typeof err === "object" && err !== null && (err as { name?: unknown }).name === "AbortError";
 
-function suggestedName(name: string, format: FileFormat): string {
-  const slug = name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-  return `${slug || "flow"}.${format}`;
-}
-
-const basename = (path: string) => path.split(/[\\/]/).pop() || path;
 
 export function createPersistence(init: PersistenceInit): StoreApi<PersistenceState> {
   const { store, deps } = init;
@@ -188,6 +186,7 @@ export function createPersistence(init: PersistenceInit): StoreApi<PersistenceSt
       confirm: null,
       needsPermission: init.needsPermission,
       busy: false,
+      raw: "closed",
 
       save: () => guarded(doSave),
       saveAs: () => guarded(writeCopy),
@@ -263,6 +262,8 @@ export function createPersistence(init: PersistenceInit): StoreApi<PersistenceSt
 
       cancelConfirm: () => set({ confirm: null }),
       dismissNotice: () => set({ notice: null }),
+      openRaw: (mode) => set({ raw: mode }),
+      closeRaw: () => set({ raw: "closed" }),
     };
   });
 }

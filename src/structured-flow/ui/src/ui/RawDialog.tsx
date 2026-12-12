@@ -1,0 +1,232 @@
+import { Copy, Download, X } from "lucide-react";
+import { useMemo, useRef, useState, type KeyboardEvent } from "react";
+import type { StoreApi } from "zustand";
+import { convertRaw, detectFormat, readRaw } from "../domain/rawText";
+import { serializeFlow, type FileFormat } from "../domain/serialize";
+import { copyText } from "../io/clipboard";
+import { downloadText } from "../io/download";
+import { exportName } from "../io/fileName";
+import type { PersistenceState, RawMode } from "../io/persistence";
+import { useFlowStore, useFlowStoreApi } from "../store/flowStore";
+import {
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Button } from "@/components/ui/button";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { CodeEditor } from "./CodeEditor";
+import { ConfirmDialog } from "./ConfirmDialog";
+
+interface Props {
+  api: StoreApi<PersistenceState>;
+  mode: RawMode;
+}
+
+type Message = { kind: "status" | "error"; text: string };
+
+const FORMATS: { value: FileFormat; label: string }[] = [
+  { value: "yaml", label: "YAML" },
+  { value: "json", label: "JSON" },
+];
+
+/**
+ * The flow file as text, in YAML or JSON. Edits stay in the window until
+ * Apply; Copy and Download export exactly what Save would write.
+ */
+export function RawDialog({ api, mode }: Props) {
+  const store = useFlowStoreApi();
+  const fileFormat = useFlowStore((s) => s.format);
+  const source = useFlowStore((s) => s.source);
+  const storeErrors = useFlowStore((s) => s.errors);
+  const draft = useFlowStore((s) => s.draft);
+  const revision = useFlowStore((s) => s.exportedFlow().revision);
+  const exported = useMemo(() => ({ ...draft, revision }), [draft, revision]);
+
+  const content = useRef<HTMLDivElement>(null);
+  const [format, setFormat] = useState<FileFormat>(fileFormat);
+  /** The text as typed, or null while it is the generated one. */
+  const [typed, setTyped] = useState<string | null>(null);
+  const [confirmClose, setConfirmClose] = useState(false);
+  const [message, setMessage] = useState<Message | null>(null);
+
+  const generated = useMemo(
+    () => (mode === "paste" ? "" : serializeFlow(exported, format)),
+    [mode, exported, format],
+  );
+  const text = typed ?? generated;
+  const edited = typed !== null && typed !== generated;
+  const result = useMemo(() => (edited ? readRaw(text, format) : null), [edited, text, format]);
+  const problems = result ? result.errors : mode === "paste" ? [] : storeErrors;
+  const unparsable = result !== null && !result.parsed;
+  const flow = result?.flow ?? null;
+  const exportBlocked = edited ? "Apply your edits first" : problems.length ? "Fix the problems first" : null;
+
+  const change = (next: string) => {
+    const nextFormat = detectFormat(next, format);
+    if (nextFormat !== format) setFormat(nextFormat);
+    setTyped(next);
+    setMessage(null);
+  };
+
+  const switchFormat = (next: FileFormat) => {
+    if (next === format) return;
+    if (edited) {
+      try {
+        setTyped(convertRaw(text, format, next));
+      } catch {
+        return; // the tab is disabled while the text cannot be parsed
+      }
+    } else {
+      setTyped(null);
+    }
+    setFormat(next);
+  };
+
+  const apply = () => {
+    if (!flow) return;
+    store.getState().applyRaw(flow);
+    setTyped(null);
+    setMessage(null);
+  };
+
+  const close = () => (edited ? setConfirmClose(true) : api.getState().closeRaw());
+
+  const copy = async () => {
+    const copied = await copyText(text);
+    if (!copied) {
+      setMessage({ kind: "error", text: "Could not copy. Select the text and copy it yourself." });
+      return;
+    }
+    store.getState().noteExported();
+    setMessage({ kind: "status", text: `Copied revision ${exported.revision}` });
+  };
+
+  const save = () => {
+    const name = exportName(source, exported.name, format);
+    downloadText(name, text);
+    store.getState().noteExported();
+    setMessage({ kind: "status", text: `Downloaded ${name} (revision ${exported.revision})` });
+  };
+
+  /** The page's own shortcuts would act on the flow behind the window: keep them in here. */
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (!(event.ctrlKey || event.metaKey)) return;
+    const key = event.key.toLowerCase();
+    if (key === "s") {
+      event.preventDefault();
+      event.stopPropagation();
+      apply();
+    } else if (key === "z" || key === "y") {
+      event.stopPropagation();
+    }
+  };
+
+  return (
+    <AlertDialog open onOpenChange={(open) => !open && close()}>
+      <AlertDialogContent
+        ref={content}
+        className="max-h-[94svh] max-w-4xl grid-cols-[minmax(0,1fr)] gap-3 overflow-y-auto"
+        onKeyDown={onKeyDown}
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          content.current?.querySelector<HTMLElement>(".cm-content")?.focus();
+        }}
+      >
+        <AlertDialogHeader className="flex-row items-center justify-between gap-2 space-y-0">
+          <AlertDialogTitle>RAW</AlertDialogTitle>
+          <Button variant="ghost" size="icon" className="size-8" aria-label="Close RAW" title="Close" onClick={close}>
+            <X />
+          </Button>
+        </AlertDialogHeader>
+        <AlertDialogDescription className="sr-only">
+          {mode === "paste"
+            ? "Paste the text of a flow file, then apply it to open the flow."
+            : "The text of the flow file. Edit it and apply, or copy it out."}
+        </AlertDialogDescription>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Tabs value={format} onValueChange={(value) => switchFormat(value as FileFormat)}>
+            <TabsList aria-label="Format">
+              {FORMATS.map((f) => (
+                <TabsTrigger key={f.value} value={f.value} disabled={unparsable && f.value !== format}>
+                  {f.label}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </Tabs>
+          {mode === "flow" && (
+            <div className="ml-auto flex items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={exportBlocked !== null}
+                title={exportBlocked ?? "Copy the text"}
+                onClick={() => void copy()}
+              >
+                <Copy aria-hidden="true" />
+                Copy
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={exportBlocked !== null}
+                title={exportBlocked ?? `Download ${exportName(source, exported.name, format)}`}
+                onClick={save}
+              >
+                <Download aria-hidden="true" />
+                Download
+              </Button>
+            </div>
+          )}
+        </div>
+
+        <CodeEditor value={text} language={format} ariaLabel="RAW text" onChange={change} maxHeight="55svh" />
+
+        {problems.length > 0 && (
+          <div
+            role="alert"
+            className="max-h-28 overflow-y-auto rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive"
+          >
+            <ul className="list-disc space-y-0.5 pl-4">
+              {problems.map((problem, index) => (
+                <li key={index}>{problem}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {message && (
+          <p
+            role={message.kind === "error" ? "alert" : "status"}
+            className={message.kind === "error" ? "text-sm text-destructive" : "text-sm text-muted-foreground"}
+          >
+            {message.text}
+          </p>
+        )}
+
+        <AlertDialogFooter>
+          <Button variant="outline" onClick={close}>
+            Close
+          </Button>
+          <Button disabled={!flow} title="Apply (Ctrl+S)" onClick={apply}>
+            Apply
+          </Button>
+        </AlertDialogFooter>
+
+        {confirmClose && (
+          <ConfirmDialog
+            title="Close without applying?"
+            confirmLabel="Discard edits"
+            onCancel={() => setConfirmClose(false)}
+            onConfirm={() => api.getState().closeRaw()}
+          >
+            <p>Your edits in this window will be lost.</p>
+          </ConfirmDialog>
+        )}
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+}

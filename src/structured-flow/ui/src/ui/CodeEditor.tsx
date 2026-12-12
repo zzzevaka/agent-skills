@@ -13,6 +13,8 @@ export interface CodeEditorProps {
   ariaLabel: string;
   onChange(value: string): void;
   onBlur?(): void;
+  /** Height the editor grows to before it scrolls. */
+  maxHeight?: string;
 }
 
 /** Marks changes that came from the `value` prop, so they are not reported back. */
@@ -40,7 +42,7 @@ const theme = EditorView.theme({
     caretColor: "hsl(var(--foreground))",
   },
   ".cm-cursor": { borderLeftColor: "hsl(var(--foreground))" },
-  ".cm-scroller": { maxHeight: "420px", overflow: "auto" },
+  ".cm-scroller": { overflow: "auto" },
   "&.cm-focused .cm-selectionBackground, .cm-selectionBackground": {
     backgroundColor: "hsl(var(--primary) / 0.3)",
   },
@@ -52,7 +54,7 @@ function languageExtension(language: CodeEditorProps["language"]): Extension {
   return [];
 }
 
-export function CodeEditor({ value, language, ariaLabel, onChange, onBlur }: CodeEditorProps) {
+export function CodeEditor({ value, language, ariaLabel, onChange, onBlur, maxHeight = "420px" }: CodeEditorProps) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const latest = useRef({ value, onChange, onBlur });
@@ -70,6 +72,7 @@ export function CodeEditor({ value, language, ariaLabel, onChange, onBlur }: Cod
           languageExtension(language),
           syntaxHighlighting(highlight),
           theme,
+          EditorView.theme({ ".cm-scroller": { maxHeight } }),
           EditorView.contentAttributes.of({ "aria-label": ariaLabel }),
           EditorView.updateListener.of((update) => {
             if (update.docChanged && !update.transactions.some((t) => t.annotation(External))) {
@@ -89,7 +92,7 @@ export function CodeEditor({ value, language, ariaLabel, onChange, onBlur }: Cod
       editor.destroy();
       view.current = null;
     };
-  }, [language, ariaLabel]);
+  }, [language, ariaLabel, maxHeight]);
 
   useEffect(() => {
     const editor = view.current;

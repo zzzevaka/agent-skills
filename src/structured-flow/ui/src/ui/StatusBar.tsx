@@ -1,6 +1,7 @@
 import { useFlowStore } from "../store/flowStore";
 import { Problems } from "./Problems";
 import { ProgressSummary } from "./ProgressSummary";
+import { RawButton } from "./RawButton";
 import { ReloadButton } from "./ReloadButton";
 import { RevisionBadge } from "./RevisionBadge";
 import { RunButton } from "./RunButton";
@@ -17,6 +18,7 @@ export function StatusBar() {
       )}
       <div className="ml-auto flex items-center gap-2 whitespace-nowrap sm:gap-4">
         <ReloadButton />
+        <RawButton />
         <RunButton />
         <ProgressSummary />
         <RevisionBadge />

@@ -14,6 +14,7 @@ import {
 import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { RawDialog } from "./RawDialog";
 import { usePersistence, usePersistenceApi } from "./persistenceContext";
 
 function Conflict({ api, diskRevision }: { api: StoreApi<PersistenceState>; diskRevision: number }) {
@@ -62,8 +63,10 @@ function Conflict({ api, diskRevision }: { api: StoreApi<PersistenceState>; disk
 function Active({ api }: { api: StoreApi<PersistenceState> }) {
   const conflict = usePersistence(api, (s) => s.conflict);
   const confirm = usePersistence(api, (s) => s.confirm);
+  const raw = usePersistence(api, (s) => s.raw);
   return (
     <>
+      {raw !== "closed" && <RawDialog key={raw} api={api} mode={raw} />}
       {conflict && <Conflict api={api} diskRevision={conflict.diskRevision} />}
       {confirm && (
         <ConfirmDialog
