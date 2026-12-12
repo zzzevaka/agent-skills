@@ -368,3 +368,101 @@ describe("markSaved while editing", () => {
     expect(store.getState().dirty).toBe(false);
   });
 });
+
+describe("raw text", () => {
+  const raw = (over: Partial<Flow> = {}): Flow => ({ ...flow(), ...over });
+
+  it("applying_raw_text_is_one_undoable_edit", () => {
+    const store = make();
+    store.getState().applyRaw(raw({ goal: "new" }));
+    expect(store.getState()).toMatchObject({ dirty: true, canUndo: true });
+    expect(store.getState().exportedFlow()).toMatchObject({ goal: "new", revision: 5 });
+    store.getState().undo();
+    expect(store.getState().dirty).toBe(false);
+    expect(store.getState().exportedFlow().revision).toBe(4);
+  });
+
+  it.each([
+    [9, 10],
+    [2, 5],
+  ])("revision_%i_in_the_text_gives_%i", (revision, next) => {
+    const store = make();
+    store.getState().applyRaw(raw({ goal: "new", revision }));
+    expect(store.getState().nextRevision()).toBe(next);
+  });
+
+  it("a_higher_revision_alone_is_a_change", () => {
+    const store = make();
+    store.getState().applyRaw(raw({ revision: 9 }));
+    expect(store.getState().dirty).toBe(true);
+    expect(store.getState().nextRevision()).toBe(10);
+  });
+
+  it("applying_the_shown_revision_again_does_not_raise_it", () => {
+    const store = make();
+    store.getState().applyRaw(raw({ goal: "one" }));
+    store.getState().applyRaw({ ...store.getState().exportedFlow(), goal: "two" });
+    expect(store.getState().nextRevision()).toBe(5);
+  });
+
+  it("unchanged_text_is_not_an_edit", () => {
+    const store = make();
+    store.getState().applyRaw(store.getState().exportedFlow());
+    expect(store.getState().canUndo).toBe(false);
+  });
+
+  it("applying_clears_unparsable_schema_text", () => {
+    const store = make();
+    store.getState().apply((f) => ({ ...f, schemas: { s: { type: "string" } } }));
+    store.getState().editSchemaText("s", "type: [");
+    expect(store.getState().errors).toHaveLength(1);
+    store.getState().applyRaw({ ...store.getState().exportedFlow(), goal: "new" });
+    expect(store.getState().errors).toEqual([]);
+    expect(store.getState().schemaBuffers).toEqual({});
+  });
+
+  it("a_revision_set_by_hand_wins_until_the_text_brings_another", () => {
+    const store = make();
+    store.getState().setRevisionOverride(20);
+    store.getState().applyRaw(raw({ goal: "one", revision: 20 }));
+    expect(store.getState().nextRevision()).toBe(20);
+    store.getState().applyRaw(raw({ goal: "two", revision: 30 }));
+    expect(store.getState().nextRevision()).toBe(31);
+    expect(store.getState().revisionOverride).toBeNull();
+  });
+
+  it("an_exported_revision_is_used_up_by_the_next_change", () => {
+    const store = make();
+    store.getState().apply((f) => setMeta(f, { goal: "one" }));
+    store.getState().noteExported();
+    expect(store.getState().nextRevision()).toBe(5); // the same content keeps its number
+    store.getState().apply((f) => setMeta(f, { goal: "two" }));
+    expect(store.getState().nextRevision()).toBe(6);
+    store.getState().discard();
+    store.getState().apply((f) => setMeta(f, { goal: "three" }));
+    expect(store.getState().nextRevision()).toBe(6);
+  });
+
+  it("exporting_a_clean_flow_uses_up_nothing", () => {
+    const store = make();
+    store.getState().noteExported();
+    store.getState().apply((f) => setMeta(f, { goal: "one" }));
+    expect(store.getState().nextRevision()).toBe(5);
+  });
+
+  it("a_revision_set_by_hand_is_used_up_by_an_export_too", () => {
+    const store = make();
+    store.getState().setRevisionOverride(20);
+    store.getState().noteExported();
+    store.getState().apply((f) => setMeta(f, { goal: "one" }));
+    expect(store.getState().nextRevision()).toBe(21);
+  });
+
+  it("opening_another_flow_forgets_exported_revisions", () => {
+    const store = make();
+    store.getState().apply((f) => setMeta(f, { goal: "one" }));
+    store.getState().noteExported();
+    store.getState().replaceFromDisk(flow());
+    expect(store.getState().nextRevision()).toBe(5);
+  });
+});
