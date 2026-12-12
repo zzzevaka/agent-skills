@@ -515,3 +515,98 @@ describe("final review fixes", () => {
     expect(store.getState().dirty).toBe(true);
   });
 });
+
+describe("sandboxed page", () => {
+  const picked = { text: yamlOf(20, "picked"), name: "picked.yaml" };
+
+  it("a_refused_picker_switches_to_sandbox_mode", async () => {
+    const { store, persistence } = setup({
+      d: {
+        connectFile: async () => {
+          throw new DOMException("Sandboxed documents aren't allowed to show a file picker.", "SecurityError");
+        },
+        pickFile: async () => picked,
+      },
+    });
+    await persistence.getState().openFile();
+    expect(persistence.getState()).toMatchObject({ sandboxed: true, fsSupported: false, started: true });
+    expect(store.getState()).toMatchObject({ source: "picked.yaml", dirty: false });
+    expect(store.getState().draft.revision).toBe(20);
+    expect(persistence.getState().notice?.text).toBe(
+      "Opened picked.yaml. This page cannot write files here: Save shows the text to copy or download.",
+    );
+  });
+
+  it("a_refused_save_picker_opens_raw", async () => {
+    const { store, persistence } = setup({
+      dirty: true,
+      d: {
+        saveAs: async () => {
+          throw new DOMException("Sandboxed documents aren't allowed to show a file picker.", "SecurityError");
+        },
+      },
+    });
+    persistence.setState({ adapter: null });
+    await persistence.getState().save();
+    expect(persistence.getState()).toMatchObject({ raw: "flow", sandboxed: true, fsSupported: false, notice: null });
+    expect(store.getState().dirty).toBe(true);
+  });
+
+  it("saving_in_a_sandbox_opens_raw_and_downloads_nothing", async () => {
+    const { store, persistence, d } = setup({ fsSupported: false, dirty: true, d: { sandboxed: true } });
+    expect(persistence.getState().sandboxed).toBe(true);
+    await persistence.getState().save();
+    expect(persistence.getState().raw).toBe("flow");
+    expect(d.calls.filter((c) => c.startsWith("download:"))).toEqual([]);
+    expect(store.getState().dirty).toBe(true);
+  });
+
+  it("saving_in_a_sandbox_without_changes_does_nothing", async () => {
+    const { persistence } = setup({ fsSupported: false, d: { sandboxed: true } });
+    await persistence.getState().save();
+    expect(persistence.getState().raw).toBe("closed");
+  });
+
+  it("mark_exported_makes_the_exported_flow_the_baseline", () => {
+    const { store, persistence } = setup({ fsSupported: false, dirty: true, d: { sandboxed: true } });
+    persistence.getState().markExported();
+    expect(store.getState()).toMatchObject({ dirty: false });
+    expect(store.getState().baseline).toMatchObject({ revision: 11, goal: "edited" });
+    store.getState().apply((f) => setMeta(f, { goal: "again" }));
+    expect(store.getState().nextRevision()).toBe(12);
+  });
+
+  it("opening_text_is_a_clean_start", () => {
+    const adapter = disk(yamlOf(10));
+    const { store, persistence } = setup({ adapter, dirty: true });
+    persistence.getState().openRaw("paste");
+    persistence.getState().openText(flow(7, "pasted"), "json");
+    expect(persistence.getState()).toMatchObject({ started: true, raw: "closed", adapter: null, needsPermission: false });
+    expect(store.getState()).toMatchObject({ source: null, format: "json", dirty: false, canUndo: false });
+    expect(store.getState().draft).toMatchObject({ revision: 7, goal: "pasted" });
+  });
+});
+
+describe("started", () => {
+  it("follows_a_successful_open_reload_or_new_flow", async () => {
+    const opened = setup({ d: { connectFile: async () => disk(yamlOf(3)) } });
+    expect(opened.persistence.getState().started).toBe(false);
+    await opened.persistence.getState().openFile();
+    expect(opened.persistence.getState().started).toBe(true);
+
+    const created = setup();
+    await created.persistence.getState().newFlow();
+    expect(created.persistence.getState().started).toBe(true);
+
+    const reloaded = setup({ adapter: disk(yamlOf(3)) });
+    await reloaded.persistence.getState().reload();
+    expect(reloaded.persistence.getState().started).toBe(true);
+  });
+
+  it("a_failed_open_does_not_start", async () => {
+    const { persistence } = setup({ d: { connectFile: async () => disk("a: [") } });
+    await persistence.getState().openFile();
+    expect(persistence.getState().started).toBe(false);
+    expect(persistence.getState().notice).toMatchObject({ kind: "error" });
+  });
+});

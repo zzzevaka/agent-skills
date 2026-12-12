@@ -20,6 +20,7 @@ import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { CodeEditor } from "./CodeEditor";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { usePersistence } from "./persistenceContext";
 
 interface Props {
   api: StoreApi<PersistenceState>;
@@ -35,7 +36,8 @@ const FORMATS: { value: FileFormat; label: string }[] = [
 
 /**
  * The flow file as text, in YAML or JSON. Edits stay in the window until
- * Apply; Copy and Download export exactly what Save would write.
+ * Apply; Copy and Download export exactly what Save would write. In a sandbox
+ * they are the only way to save, so there they also mark the changes as saved.
  */
 export function RawDialog({ api, mode }: Props) {
   const store = useFlowStoreApi();
@@ -43,8 +45,13 @@ export function RawDialog({ api, mode }: Props) {
   const source = useFlowStore((s) => s.source);
   const storeErrors = useFlowStore((s) => s.errors);
   const draft = useFlowStore((s) => s.draft);
+  const dirty = useFlowStore((s) => s.dirty);
   const revision = useFlowStore((s) => s.exportedFlow().revision);
   const exported = useMemo(() => ({ ...draft, revision }), [draft, revision]);
+
+  const sandboxed = usePersistence(api, (s) => s.sandboxed);
+  const adapter = usePersistence(api, (s) => s.adapter);
+  const exportSaves = sandboxed && adapter === null;
 
   const content = useRef<HTMLDivElement>(null);
   const [format, setFormat] = useState<FileFormat>(fileFormat);
@@ -52,6 +59,8 @@ export function RawDialog({ api, mode }: Props) {
   const [typed, setTyped] = useState<string | null>(null);
   const [confirmClose, setConfirmClose] = useState(false);
   const [message, setMessage] = useState<Message | null>(null);
+  /** Name of a file whose download cannot be verified: ask whether it arrived. */
+  const [unconfirmed, setUnconfirmed] = useState<string | null>(null);
 
   const generated = useMemo(
     () => (mode === "paste" ? "" : serializeFlow(exported, format)),
@@ -63,6 +72,7 @@ export function RawDialog({ api, mode }: Props) {
   const problems = result ? result.errors : mode === "paste" ? [] : storeErrors;
   const unparsable = result !== null && !result.parsed;
   const flow = result?.flow ?? null;
+  const fileName = exportName(source, exported.name, format);
   const exportBlocked = edited ? "Apply your edits first" : problems.length ? "Fix the problems first" : null;
 
   const change = (next: string) => {
@@ -70,6 +80,7 @@ export function RawDialog({ api, mode }: Props) {
     if (nextFormat !== format) setFormat(nextFormat);
     setTyped(next);
     setMessage(null);
+    setUnconfirmed(null);
   };
 
   const switchFormat = (next: FileFormat) => {
@@ -88,6 +99,7 @@ export function RawDialog({ api, mode }: Props) {
 
   const apply = () => {
     if (!flow) return;
+    if (mode === "paste") return api.getState().openText(flow, format);
     store.getState().applyRaw(flow);
     setTyped(null);
     setMessage(null);
@@ -101,15 +113,30 @@ export function RawDialog({ api, mode }: Props) {
       setMessage({ kind: "error", text: "Could not copy. Select the text and copy it yourself." });
       return;
     }
-    store.getState().noteExported();
-    setMessage({ kind: "status", text: `Copied revision ${exported.revision}` });
+    setUnconfirmed(null);
+    if (exportSaves) api.getState().markExported();
+    else store.getState().noteExported();
+    const hint = exportSaves ? ". Paste it into your flow file." : "";
+    setMessage({ kind: "status", text: `Copied revision ${exported.revision}${hint}` });
   };
 
   const save = () => {
-    const name = exportName(source, exported.name, format);
-    downloadText(name, text);
+    downloadText(fileName, text);
     store.getState().noteExported();
-    setMessage({ kind: "status", text: `Downloaded ${name} (revision ${exported.revision})` });
+    if (!exportSaves) {
+      setMessage({ kind: "status", text: `Downloaded ${fileName} (revision ${exported.revision})` });
+    } else if (dirty) {
+      setMessage(null);
+      setUnconfirmed(fileName);
+    } else {
+      setMessage({ kind: "status", text: `Sent ${fileName} to your downloads. If no file appears, use Copy.` });
+    }
+  };
+
+  const confirmDownload = () => {
+    api.getState().markExported();
+    setUnconfirmed(null);
+    setMessage({ kind: "status", text: `Saved as revision ${exported.revision}` });
   };
 
   /** The page's own shortcuts would act on the flow behind the window: keep them in here. */
@@ -174,7 +201,7 @@ export function RawDialog({ api, mode }: Props) {
                 variant="outline"
                 size="sm"
                 disabled={exportBlocked !== null}
-                title={exportBlocked ?? `Download ${exportName(source, exported.name, format)}`}
+                title={exportBlocked ?? `Download ${fileName}`}
                 onClick={save}
               >
                 <Download aria-hidden="true" />
@@ -196,6 +223,21 @@ export function RawDialog({ api, mode }: Props) {
                 <li key={index}>{problem}</li>
               ))}
             </ul>
+          </div>
+        )}
+        {unconfirmed !== null && (
+          <div
+            role="group"
+            aria-label={`Did ${unconfirmed} download?`}
+            className="flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 text-sm"
+          >
+            <span className="mr-auto">{`Did ${unconfirmed} download? This page cannot tell.`}</span>
+            <Button variant="outline" size="sm" onClick={() => void copy()}>
+              No, copy instead
+            </Button>
+            <Button size="sm" onClick={confirmDownload}>
+              Yes
+            </Button>
           </div>
         )}
         {message && (

@@ -61,9 +61,9 @@ function deps(over: Partial<Deps> = {}): Deps {
   };
 }
 
-function setup(over: Partial<Deps> = {}) {
+function setup(over: Partial<Deps> = {}, options: { adapter?: Disk | null } = {}) {
   const initial = flow();
-  const adapter = disk(serializeFlow(initial, "yaml"));
+  const adapter = options.adapter === undefined ? disk(serializeFlow(initial, "yaml")) : options.adapter;
   const store = createFlowStore({ flow: initial, format: "yaml", source: "flow.yaml" });
   const persistence = createPersistence({ store, adapter, notice: null, needsPermission: false, deps: deps(over) });
   render(
@@ -120,8 +120,8 @@ describe("RAW window", () => {
     expect(store.getState().format).toBe("yaml");
     act(() => store.getState().apply((f) => setMeta(f, { goal: "changed" })));
     await act(() => persistence.getState().save());
-    expect(adapter.writes[0].startsWith("{")).toBe(false);
-    expect(parseText(adapter.writes[0], "yaml")).toMatchObject({ goal: "changed", revision: 11 });
+    expect(adapter!.writes[0].startsWith("{")).toBe(false);
+    expect(parseText(adapter!.writes[0], "yaml")).toMatchObject({ goal: "changed", revision: 11 });
   });
 
   it("apply_changes_the_flow_and_keeps_the_window_open", () => {
@@ -270,7 +270,7 @@ describe("RAW window", () => {
     expect(store.getState().draft.goal).toBe("typed");
     fireEvent.keyDown(content, { key: "s", metaKey: true });
     await act(async () => {});
-    expect(adapter.writes).toEqual([]);
+    expect(adapter!.writes).toEqual([]);
     expect(dialog()).toBeInTheDocument();
   });
 
@@ -297,5 +297,112 @@ describe("RAW window", () => {
     setup();
     openRaw();
     await waitFor(() => expect(document.activeElement).toBe(dialog().querySelector(".cm-content")));
+  });
+});
+
+describe("RAW window in a sandbox", () => {
+  const sandbox = () => setup({ sandboxed: true, fsSupported: false }, { adapter: null });
+  const editGoal = (store: ReturnType<typeof setup>["store"], goal: string) =>
+    act(() => store.getState().apply((f) => setMeta(f, { goal })));
+  const question = () => within(dialog()).queryByRole("group", { name: "Did flow.yaml download?" });
+
+  it("copy_in_a_sandbox_counts_as_saved", async () => {
+    vi.spyOn(clipboard, "copyText").mockResolvedValue(true);
+    const { store } = sandbox();
+    editGoal(store, "edited");
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByRole("alertdialog", { name: "RAW" });
+    expect(rawText()).toBe(edited("edited", 11));
+    fireEvent.click(button("Copy"));
+    expect(await within(dialog()).findByRole("status")).toHaveTextContent(
+      "Copied revision 11. Paste it into your flow file.",
+    );
+    fireEvent.click(button("Close"));
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    expect(screen.getByText("rev 11 · flow.yaml")).toBeInTheDocument();
+  });
+
+  it("a_failed_copy_keeps_the_changes_unsaved", async () => {
+    vi.spyOn(clipboard, "copyText").mockResolvedValue(false);
+    const { store } = sandbox();
+    editGoal(store, "edited");
+    openRaw();
+    fireEvent.click(button("Copy"));
+    expect(await within(dialog()).findByRole("alert")).toHaveTextContent("Could not copy.");
+    expect(store.getState().dirty).toBe(true);
+  });
+
+  it("download_in_a_sandbox_asks_whether_it_worked", () => {
+    const spy = vi.spyOn(download, "downloadText").mockImplementation(() => {});
+    const { store } = sandbox();
+    editGoal(store, "edited");
+    openRaw();
+    fireEvent.click(button("Download"));
+    expect(spy).toHaveBeenCalledWith("flow.yaml", edited("edited", 11));
+    expect(within(question()!).getByRole("button", { name: "Yes" })).toBeInTheDocument();
+    expect(within(question()!).getByRole("button", { name: "No, copy instead" })).toBeInTheDocument();
+    expect(store.getState().dirty).toBe(true);
+  });
+
+  it("yes_marks_the_changes_as_saved", () => {
+    vi.spyOn(download, "downloadText").mockImplementation(() => {});
+    const { store } = sandbox();
+    editGoal(store, "edited");
+    openRaw();
+    fireEvent.click(button("Download"));
+    fireEvent.click(within(question()!).getByRole("button", { name: "Yes" }));
+    expect(question()).toBeNull();
+    expect(store.getState().dirty).toBe(false);
+    expect(store.getState().baseline).toMatchObject({ goal: "edited", revision: 11 });
+  });
+
+  it("no_copies_instead_and_then_marks_them_as_saved", async () => {
+    vi.spyOn(download, "downloadText").mockImplementation(() => {});
+    const copy = vi.spyOn(clipboard, "copyText").mockResolvedValue(true);
+    const { store } = sandbox();
+    editGoal(store, "edited");
+    openRaw();
+    fireEvent.click(button("Download"));
+    fireEvent.click(within(question()!).getByRole("button", { name: "No, copy instead" }));
+    await within(dialog()).findByRole("status");
+    expect(copy).toHaveBeenCalledWith(edited("edited", 11));
+    expect(question()).toBeNull();
+    expect(store.getState().dirty).toBe(false);
+  });
+
+  it("closing_without_an_answer_keeps_the_changes_and_uses_up_the_revision", () => {
+    vi.spyOn(download, "downloadText").mockImplementation(() => {});
+    const { store } = sandbox();
+    editGoal(store, "edited");
+    openRaw();
+    fireEvent.click(button("Download"));
+    expect(question()).not.toBeNull();
+    fireEvent.click(button("Close"));
+    expect(screen.getByRole("button", { name: "Save" })).toBeInTheDocument();
+    editGoal(store, "again");
+    openRaw();
+    expect(rawText()).toBe(edited("again", 12));
+  });
+
+  it("typing_withdraws_the_question", () => {
+    vi.spyOn(download, "downloadText").mockImplementation(() => {});
+    const { store } = sandbox();
+    editGoal(store, "edited");
+    openRaw();
+    fireEvent.click(button("Download"));
+    expect(question()).not.toBeNull();
+    typeRaw(edited("typed", 11));
+    expect(question()).toBeNull();
+  });
+
+  it("download_without_changes_asks_nothing", () => {
+    vi.spyOn(download, "downloadText").mockImplementation(() => {});
+    sandbox();
+    openRaw();
+    fireEvent.click(button("Download"));
+    expect(question()).toBeNull();
+    expect(within(dialog()).getByRole("status")).toHaveTextContent(
+      "Sent flow.yaml to your downloads. If no file appears, use Copy.",
+    );
   });
 });

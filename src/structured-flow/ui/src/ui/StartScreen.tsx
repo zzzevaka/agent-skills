@@ -1,4 +1,4 @@
-import { FilePlus2, FolderOpen, RotateCcw } from "lucide-react";
+import { ClipboardPaste, FilePlus2, FolderOpen, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Banner } from "./Banner";
@@ -7,12 +7,15 @@ interface Props {
   /** Name of the file remembered from last time, when the browser needs a click to read it. */
   rememberedName: string | null;
   fsSupported: boolean;
+  /** The page cannot reach files at all: it runs inside another app. */
+  sandboxed: boolean;
   onOpen(): void;
+  onPaste(): void;
   onNew(): void;
   onReopen(): void;
 }
 
-export function StartScreen({ rememberedName, fsSupported, onOpen, onNew, onReopen }: Props) {
+export function StartScreen({ rememberedName, fsSupported, sandboxed, onOpen, onPaste, onNew, onReopen }: Props) {
   return (
     <div className="grid min-h-svh place-content-center gap-4 p-6">
       <Card className="w-full max-w-md">
@@ -34,6 +37,10 @@ export function StartScreen({ rememberedName, fsSupported, onOpen, onNew, onReop
               <FolderOpen aria-hidden="true" />
               Open file
             </Button>
+            <Button variant="outline" onClick={onPaste}>
+              <ClipboardPaste aria-hidden="true" />
+              Paste text
+            </Button>
             <Button variant="outline" onClick={onNew}>
               <FilePlus2 aria-hidden="true" />
               New flow
@@ -41,8 +48,9 @@ export function StartScreen({ rememberedName, fsSupported, onOpen, onNew, onReop
           </div>
           {!fsSupported && (
             <p className="text-xs leading-5 text-muted-foreground">
-              This browser cannot save into the file you open: Save downloads a copy. Chrome, Edge and
-              other Chromium browsers save in place.
+              {sandboxed
+                ? "This page runs inside another app and cannot write files here: Save shows the text to copy or download."
+                : "This browser cannot save into the file you open: Save downloads a copy. Chrome, Edge and other Chromium browsers save in place."}
             </p>
           )}
         </CardContent>
