@@ -274,6 +274,70 @@ describe("RAW window", () => {
     expect(dialog()).toBeInTheDocument();
   });
 
+  it("shortcuts_stay_in_the_window_when_the_focus_has_left_it", async () => {
+    const { store, adapter } = setup();
+    act(() => store.getState().apply((f) => setMeta(f, { goal: "unsaved" })));
+    openRaw();
+    act(() => (document.activeElement as HTMLElement).blur()); // as after a click beside the window
+    fireEvent.keyDown(document.body, { key: "z", ctrlKey: true });
+    expect(store.getState().draft.goal).toBe("unsaved");
+    typeRaw(edited("typed", 11));
+    fireEvent.keyDown(document.body, { key: "s", ctrlKey: true });
+    await act(async () => {});
+    expect(store.getState().draft.goal).toBe("typed");
+    expect(adapter!.writes).toEqual([]);
+  });
+
+  it("ctrl_s_does_not_answer_the_closing_question", async () => {
+    const { store, user } = setup();
+    openRaw();
+    typeRaw(edited("typed"));
+    await user.keyboard("{Escape}");
+    fireEvent.keyDown(screen.getByRole("button", { name: "Discard edits" }), { key: "s", ctrlKey: true });
+    expect(store.getState().draft.goal).toBe("the goal");
+  });
+
+  it("the_page_shortcuts_work_again_after_closing", async () => {
+    const { store, adapter } = setup();
+    act(() => store.getState().apply((f) => setMeta(f, { goal: "unsaved" })));
+    openRaw();
+    fireEvent.click(button("Close"));
+    fireEvent.keyDown(document.body, { key: "s", ctrlKey: true });
+    await waitFor(() => expect(adapter!.writes).toHaveLength(1));
+  });
+
+  it("leaving_the_page_with_unapplied_edits_asks_first", () => {
+    setup();
+    openRaw();
+    const leave = () => {
+      const event = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    expect(leave()).toBe(false);
+    typeRaw(edited("typed"));
+    expect(leave()).toBe(true);
+  });
+
+  it("text_pasted_over_everything_counts_as_another_version", () => {
+    const { store } = setup();
+    act(() => store.getState().apply((f) => setMeta(f, { goal: "mine" })));
+    openRaw(); // shows revision 11
+    typeRaw(edited("from the agent", 11));
+    fireEvent.click(button("Apply"));
+    expect(rawText()).toBe(edited("from the agent", 12));
+  });
+
+  it("editing_the_shown_text_keeps_its_revision", () => {
+    const { store } = setup();
+    act(() => store.getState().apply((f) => setMeta(f, { goal: "mine" })));
+    openRaw();
+    const at = rawText().indexOf("mine");
+    act(() => editorView().dispatch({ changes: { from: at, to: at + 4, insert: "fixed" } }));
+    fireEvent.click(button("Apply"));
+    expect(rawText()).toBe(edited("fixed", 11));
+  });
+
   it("undo_shortcut_inside_the_window_does_not_undo_the_flow", () => {
     const { store } = setup();
     act(() => store.getState().apply((f) => setMeta(f, { goal: "one" })));

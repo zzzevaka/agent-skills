@@ -2,16 +2,18 @@ import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { json } from "@codemirror/lang-json";
 import { yaml } from "@codemirror/lang-yaml";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
-import { Annotation, EditorState, type Extension } from "@codemirror/state";
+import { Annotation, Compartment, EditorState, type Extension } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
 export interface CodeEditorProps {
   value: string;
   language: "yaml" | "json" | "text";
   ariaLabel: string;
   onChange(value: string): void;
+  /** Called before `onChange` when one edit replaced the whole text, as pasting over it does. */
+  onReplaceAll?(): void;
   onBlur?(): void;
   /** Height the editor grows to before it scrolls. */
   maxHeight?: string;
@@ -54,11 +56,20 @@ function languageExtension(language: CodeEditorProps["language"]): Extension {
   return [];
 }
 
-export function CodeEditor({ value, language, ariaLabel, onChange, onBlur, maxHeight = "420px" }: CodeEditorProps) {
+export function CodeEditor({
+  value,
+  language,
+  ariaLabel,
+  onChange,
+  onReplaceAll,
+  onBlur,
+  maxHeight = "420px",
+}: CodeEditorProps) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
-  const latest = useRef({ value, onChange, onBlur });
-  latest.current = { value, onChange, onBlur };
+  const latest = useRef({ value, language, onChange, onReplaceAll, onBlur });
+  latest.current = { value, language, onChange, onReplaceAll, onBlur };
+  const [languageSlot] = useState(() => new Compartment());
 
   useEffect(() => {
     const editor = new EditorView({
@@ -69,13 +80,19 @@ export function CodeEditor({ value, language, ariaLabel, onChange, onBlur, maxHe
           history(),
           keymap.of([...defaultKeymap, ...historyKeymap]),
           EditorView.lineWrapping,
-          languageExtension(language),
+          languageSlot.of(languageExtension(latest.current.language)),
           syntaxHighlighting(highlight),
           theme,
           EditorView.theme({ ".cm-scroller": { maxHeight } }),
           EditorView.contentAttributes.of({ "aria-label": ariaLabel }),
           EditorView.updateListener.of((update) => {
             if (update.docChanged && !update.transactions.some((t) => t.annotation(External))) {
+              const length = update.startState.doc.length;
+              let replaced = false;
+              update.changes.iterChangedRanges((from, to) => {
+                replaced ||= from === 0 && to === length;
+              });
+              if (replaced) latest.current.onReplaceAll?.();
               latest.current.onChange(update.state.doc.toString());
             }
           }),
@@ -92,7 +109,12 @@ export function CodeEditor({ value, language, ariaLabel, onChange, onBlur, maxHe
       editor.destroy();
       view.current = null;
     };
-  }, [language, ariaLabel, maxHeight]);
+  }, [languageSlot, ariaLabel, maxHeight]);
+
+  // Swapped in place: a new editor would lose the focus, the typed keys and the undo history.
+  useEffect(() => {
+    view.current?.dispatch({ effects: languageSlot.reconfigure(languageExtension(language)) });
+  }, [languageSlot, language]);
 
   useEffect(() => {
     const editor = view.current;

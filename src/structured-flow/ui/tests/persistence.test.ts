@@ -4,7 +4,7 @@ import type { Flow } from "../src/domain/types";
 import { setMeta } from "../src/domain/ops";
 import type { FlowFileAdapter } from "../src/io/adapter";
 import { LAST_FILE_KEY, bootstrap } from "../src/io/bootstrap";
-import { createPersistence, type Deps } from "../src/io/persistence";
+import { createPersistence, overwriteRevision, type Deps } from "../src/io/persistence";
 import { saveFlow } from "../src/io/saveFlow";
 import { createFlowStore } from "../src/store/flowStore";
 
@@ -284,6 +284,14 @@ describe("revision conflicts", () => {
     expect(store.getState().baseline.revision).toBe(15);
   });
 
+  it("conflict_overwrite_never_goes_below_the_next_revision", async () => {
+    const { persistence, adapter, store } = await conflicted(); // 14 is on disk
+    store.getState().applyRaw({ ...flow(20, "pasted") }, { pasted: true });
+    expect(overwriteRevision(14, store.getState().nextRevision())).toBe(21);
+    await persistence.getState().resolveConflict("overwrite");
+    expect(parseFlow(parseText(adapter.writes[0], "yaml"))).toMatchObject({ revision: 21, goal: "pasted" });
+  });
+
   it("conflict_reload_takes_the_disk_version_and_drops_the_edits", async () => {
     const { persistence, adapter, store } = await conflicted();
     await persistence.getState().resolveConflict("reload");
@@ -561,6 +569,13 @@ describe("sandboxed page", () => {
     expect(store.getState().dirty).toBe(true);
   });
 
+  it("saving_in_a_sandbox_clears_an_info_notice_too", async () => {
+    const { persistence } = setup({ fsSupported: false, dirty: true, d: { sandboxed: true } });
+    persistence.setState({ notice: { kind: "info", text: "Opened flow.yaml" } });
+    await persistence.getState().save();
+    expect(persistence.getState()).toMatchObject({ raw: "flow", notice: null });
+  });
+
   it("saving_in_a_sandbox_without_changes_does_nothing", async () => {
     const { persistence } = setup({ fsSupported: false, d: { sandboxed: true } });
     await persistence.getState().save();
@@ -619,5 +634,43 @@ describe("started", () => {
     await persistence.getState().openFile();
     expect(persistence.getState().started).toBe(false);
     expect(persistence.getState().notice).toMatchObject({ kind: "error" });
+  });
+});
+
+describe("used-up revisions across files", () => {
+  const exportOnce = (store: ReturnType<typeof setup>["store"]) => {
+    store.getState().apply((f) => setMeta(f, { goal: "exported" }));
+    store.getState().noteExported(); // revision 11 left the page
+  };
+  const nextAfterEdit = (store: ReturnType<typeof setup>["store"]) => {
+    store.getState().apply((f) => setMeta(f, { goal: "after" }));
+    return store.getState().nextRevision();
+  };
+
+  it("reload_remembers_them", async () => {
+    const { store, persistence } = setup({ adapter: disk(yamlOf(10)) });
+    exportOnce(store);
+    store.getState().discard();
+    await persistence.getState().reload();
+    expect(nextAfterEdit(store)).toBe(12);
+  });
+
+  it("opening_the_same_file_again_remembers_them", async () => {
+    const { store, persistence } = setup({
+      fsSupported: false,
+      d: { pickFile: async () => ({ text: yamlOf(10), name: "flow.yaml" }) },
+    });
+    exportOnce(store);
+    store.getState().discard();
+    await persistence.getState().openFile();
+    expect(nextAfterEdit(store)).toBe(12);
+  });
+
+  it("another_file_starts_from_its_own_revision", async () => {
+    const { store, persistence } = setup({ d: { connectFile: async () => disk(yamlOf(3), "other.yaml") } });
+    exportOnce(store);
+    store.getState().discard();
+    await persistence.getState().openFile();
+    expect(nextAfterEdit(store)).toBe(4);
   });
 });

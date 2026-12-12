@@ -1,3 +1,4 @@
+import { undo } from "@codemirror/commands";
 import { EditorView } from "@codemirror/view";
 import { act, fireEvent, render } from "@testing-library/react";
 import { CodeEditor } from "../src/ui/CodeEditor";
@@ -31,6 +32,32 @@ describe("CodeEditor", () => {
     );
     act(() => view(container).dispatch({ changes: { from: 3, insert: "!" } }));
     expect(onChange).toHaveBeenCalledWith("one!");
+  });
+
+  it("reports_when_the_whole_text_is_replaced", () => {
+    const onReplaceAll = vi.fn();
+    const { container } = render(
+      <CodeEditor value="one" language="text" ariaLabel="Out" onChange={() => {}} onReplaceAll={onReplaceAll} />,
+    );
+    act(() => view(container).dispatch({ changes: { from: 3, insert: "!" } }));
+    expect(onReplaceAll).not.toHaveBeenCalled();
+    act(() => view(container).dispatch({ changes: { from: 0, to: 4, insert: "two" } }));
+    expect(onReplaceAll).toHaveBeenCalledTimes(1);
+  });
+
+  it("changing_the_language_keeps_the_editor_its_focus_and_its_undo_history", () => {
+    const props = { ariaLabel: "Out", onChange: () => {} };
+    const { container, rerender } = render(<CodeEditor value="one" language="yaml" {...props} />);
+    const before = view(container);
+    act(() => {
+      before.focus();
+      before.dispatch({ changes: { from: 3, insert: "!" }, userEvent: "input.type" });
+    });
+    rerender(<CodeEditor value="one!" language="json" {...props} />);
+    expect(view(container)).toBe(before);
+    expect(document.activeElement).toBe(before.contentDOM);
+    act(() => void undo(before));
+    expect(before.state.doc.toString()).toBe("one");
   });
 
   it("reports_blur", () => {

@@ -466,3 +466,107 @@ describe("raw text", () => {
     expect(store.getState().nextRevision()).toBe(5);
   });
 });
+
+describe("a revision never stands for two contents", () => {
+  const edit = (store: ReturnType<typeof make>, goal: string) =>
+    store.getState().apply((f) => setMeta(f, { goal }));
+  const exportNow = (store: ReturnType<typeof make>) => {
+    const { goal, revision } = store.getState().exportedFlow();
+    store.getState().noteExported();
+    return `${revision}:${goal}`;
+  };
+
+  it("a_revision_set_by_hand_is_good_for_one_export", () => {
+    const store = make();
+    edit(store, "one");
+    store.getState().setRevisionOverride(20);
+    const exports = [exportNow(store)];
+    for (const goal of ["two", "three", "four"]) {
+      edit(store, goal);
+      exports.push(exportNow(store));
+    }
+    expect(exports).toEqual(["20:one", "21:two", "22:three", "23:four"]);
+  });
+
+  it("a_lower_revision_set_by_hand_does_not_free_the_higher_ones", () => {
+    const store = make();
+    edit(store, "one");
+    const exports = [exportNow(store)];
+    edit(store, "two");
+    store.getState().setRevisionOverride(2);
+    exports.push(exportNow(store));
+    edit(store, "three");
+    exports.push(exportNow(store));
+    expect(exports).toEqual(["5:one", "2:two", "6:three"]);
+  });
+
+  it("reloading_the_same_file_remembers_exported_revisions", () => {
+    const store = make();
+    edit(store, "one");
+    exportNow(store);
+    store.getState().replaceFromDisk(flow(), { sameFile: true });
+    expect(store.getState().dirty).toBe(false);
+    edit(store, "two");
+    expect(store.getState().nextRevision()).toBe(6);
+  });
+
+  it("pasted_text_at_the_shown_revision_is_another_writers_version", () => {
+    const store = make();
+    edit(store, "mine"); // shown as revision 5, which an agent has used for its own change
+    store.getState().applyRaw({ ...flow(), goal: "agent", revision: 5 }, { pasted: true });
+    expect(store.getState().nextRevision()).toBe(6);
+    store.getState().applyRaw({ ...store.getState().exportedFlow(), goal: "agent, edited" });
+    expect(store.getState().nextRevision()).toBe(6); // editing what is shown does not raise it
+  });
+
+  it("pasting_the_saved_flow_changes_nothing", () => {
+    const store = make();
+    store.getState().applyRaw(flow(), { pasted: true });
+    expect(store.getState()).toMatchObject({ dirty: false, canUndo: false });
+  });
+
+  it("holds_for_random_sequences_of_steps", () => {
+    let seed = 7;
+    const random = (n: number) => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      return Math.floor((seed / 2147483648) * n);
+    };
+    for (let run = 0; run < 200; run++) {
+      const store = make();
+      const s = () => store.getState();
+      let disk = flow();
+      const contents = new Map([[disk.revision, disk.goal]]);
+      const log: string[] = [];
+      const leave = (f: Flow) => {
+        const known = contents.get(f.revision);
+        expect(known === undefined || known === f.goal, `${log.join(" ")} → ${f.revision}`).toBe(true);
+        contents.set(f.revision, f.goal);
+      };
+      const steps: Record<string, () => void> = {
+        edit: () => edit(store, `goal-${random(1000)}`),
+        raw: () => s().applyRaw({ ...s().exportedFlow(), goal: `raw-${random(1000)}` }),
+        export: () => {
+          leave(s().exportedFlow());
+          s().noteExported();
+        },
+        save: () => {
+          if (!s().dirty) return;
+          disk = s().exportedFlow();
+          leave(disk);
+          s().markSaved(disk, s().draft);
+        },
+        undo: () => s().undo(),
+        redo: () => s().redo(),
+        discard: () => s().discard(),
+        reload: () => s().replaceFromDisk(disk, { sameFile: true }),
+        byHand: () => s().setRevisionOverride(Math.max(...contents.keys()) + 1 + random(5)),
+      };
+      const names = Object.keys(steps);
+      for (let i = 0; i < 30; i++) {
+        const name = names[random(names.length)];
+        log.push(name);
+        steps[name]();
+      }
+    }
+  });
+});

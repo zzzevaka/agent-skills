@@ -1,5 +1,5 @@
 import type { StoreApi } from "zustand";
-import type { PersistenceState } from "../io/persistence";
+import { overwriteRevision, type PersistenceState } from "../io/persistence";
 import { useFlowStore } from "../store/flowStore";
 import {
   AlertDialog,
@@ -19,6 +19,7 @@ import { usePersistence, usePersistenceApi } from "./persistenceContext";
 
 function Conflict({ api, diskRevision }: { api: StoreApi<PersistenceState>; diskRevision: number }) {
   const baseline = useFlowStore((s) => s.baseline.revision);
+  const next = useFlowStore((s) => overwriteRevision(diskRevision, s.nextRevision()));
   const resolve = api.getState().resolveConflict;
   const choose = (choice: Parameters<typeof resolve>[0]) => (event: { preventDefault(): void }) => {
     event.preventDefault();
@@ -52,7 +53,7 @@ function Conflict({ api, diskRevision }: { api: StoreApi<PersistenceState>; disk
             className={cn(buttonVariants({ variant: "destructive" }))}
             onClick={choose("overwrite")}
           >
-            {`Overwrite (revision ${diskRevision + 1})`}
+            {`Overwrite (revision ${next})`}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

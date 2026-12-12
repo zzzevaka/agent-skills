@@ -70,12 +70,21 @@ const isAbort = (err: unknown) => isNamed(err, "AbortError");
 const isRefused = (err: unknown) => isNamed(err, "SecurityError");
 
 
+/** The revision that replaces a file changed by another writer: above both its own and the page's. */
+export const overwriteRevision = (diskRevision: number, nextRevision: number) =>
+  Math.max(diskRevision + 1, nextRevision);
+
 export function createPersistence(init: PersistenceInit): StoreApi<PersistenceState> {
   const { store, deps } = init;
 
   return createStore<PersistenceState>()((set, get) => {
     const info = (text: string) => set({ notice: { kind: "info", text } });
     const fail = (text: string) => set({ notice: { kind: "error", text } });
+
+    const isOpen = (name: string) => {
+      const { source } = store.getState();
+      return source !== null && basename(source) === name;
+    };
 
     const enterSandbox = () => set({ sandboxed: true, fsSupported: false });
 
@@ -94,7 +103,7 @@ export function createPersistence(init: PersistenceInit): StoreApi<PersistenceSt
         }
       }
       const { flow, format } = await readFlowFrom(adapter, store.getState().format);
-      store.getState().replaceFromDisk(flow);
+      store.getState().replaceFromDisk(flow, { sameFile: true });
       store.getState().setFile({ source: store.getState().source ?? adapter.name, format });
       set({ needsPermission: false, started: true });
       return flow;
@@ -140,7 +149,7 @@ export function createPersistence(init: PersistenceInit): StoreApi<PersistenceSt
       } catch (err) {
         if (!isRefused(err)) throw err;
         enterSandbox();
-        return set({ raw: "flow" });
+        return get().openRaw("flow");
       }
       const savedFormat = formatFromName(adapter.name) ?? format;
       store.getState().markSaved(candidate, savedFrom);
@@ -173,7 +182,7 @@ export function createPersistence(init: PersistenceInit): StoreApi<PersistenceSt
       let adapter = get().adapter;
 
       if (!adapter) {
-        if (get().sandboxed) return set({ raw: "flow" });
+        if (get().sandboxed) return get().openRaw("flow");
         if (!get().fsSupported) {
           adapter = deps.downloadAdapter(
             state.source ? basename(state.source) : suggestedName(state.draft.name, state.format),
@@ -234,7 +243,7 @@ export function createPersistence(init: PersistenceInit): StoreApi<PersistenceSt
           }
           if (adapter) {
             const { flow, format } = await readFlowFrom(adapter, store.getState().format);
-            store.getState().replaceFromDisk(flow);
+            store.getState().replaceFromDisk(flow, { sameFile: isOpen(adapter.name) });
             adopt(adapter, adapter.name, format);
             set({ started: true });
             await rememberFile(adapter);
@@ -244,7 +253,7 @@ export function createPersistence(init: PersistenceInit): StoreApi<PersistenceSt
           const file = await deps.pickFile();
           if (!file) return;
           const { flow, format } = flowFromText(file.text, file.name, store.getState().format);
-          store.getState().replaceFromDisk(flow);
+          store.getState().replaceFromDisk(flow, { sameFile: isOpen(file.name) });
           adopt(null, file.name, format);
           set({ started: true });
           info(
@@ -286,7 +295,7 @@ export function createPersistence(init: PersistenceInit): StoreApi<PersistenceSt
             adapter,
             draft: savedFrom,
             baselineRevision: state.baseline.revision,
-            revision: conflict.diskRevision + 1,
+            revision: overwriteRevision(conflict.diskRevision, state.nextRevision()),
             format: state.format,
             skipCheck: true,
           });

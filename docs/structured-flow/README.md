@@ -110,8 +110,8 @@ visual field editor, next to the YAML source; either side updates the other.
 The **RAW** button in the bottom bar opens the whole flow file as text, in YAML or JSON,
 whichever you pick. Edit it or paste another version over it and click **Apply**: the window
 lists every problem first, and one **Undo** takes the change back. **Copy** and **Download**
-give you exactly what **Save** would write. If the text you paste has a higher `revision`, the
-next save continues from it, so an agent that holds an older one is still rejected.
+give you exactly what **Save** would write. The next save gets a higher `revision` than both
+the page and the text you pasted, so an agent that holds an older one is still rejected.
 
 **New flow** starts a blank flow in the page; the first **Save** asks where to put the file.
 **Paste text** opens a flow from its YAML or JSON text instead of a file.

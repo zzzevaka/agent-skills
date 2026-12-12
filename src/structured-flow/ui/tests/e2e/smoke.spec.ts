@@ -432,8 +432,40 @@ test("the RAW window edits the flow without console or CSP errors", async ({ pag
 });
 
 test("the bottom bar fits a phone screen", async ({ page }) => {
+  const width = () => page.evaluate(() => document.documentElement.scrollWidth);
   await page.setViewportSize({ width: 390, height: 760 });
-  await openFlow(page);
+  await openFlow(page, FLOW + "revision: 99\n");
   await expect(page.getByRole("button", { name: "RAW", exact: true })).toBeVisible();
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  expect(await width()).toBe(390);
+
+  await page.getByRole("button", { name: "Toggle sidebar" }).click();
+  await page.getByRole("button", { name: "Add stage" }).click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("revision-badge")).toContainText("rev 99 → 100");
+  expect(await width()).toBe(390);
+});
+
+test("Ctrl+S after a click beside the RAW window applies and does not save", async ({ page }) => {
+  await openFlow(page);
+  let downloads = 0;
+  page.on("download", () => downloads++);
+  await page.getByRole("button", { name: "Add stage" }).click(); // an unsaved change behind the window
+  await page.getByRole("button", { name: "RAW", exact: true }).click();
+  await page.keyboard.press("ControlOrMeta+Home");
+  await page.keyboard.press("End");
+  await page.keyboard.type("-typed");
+  await page.mouse.click(5, 5);
+  await page.keyboard.press("ControlOrMeta+S");
+  await expect(page.getByRole("heading", { level: 1, includeHidden: true })).toHaveText("demo-typed");
+  await page.waitForTimeout(300);
+  expect(downloads).toBe(0);
+});
+
+test("typing JSON into the Paste text window keeps every key", async ({ page }) => {
+  await openViewer(page);
+  await page.getByRole("button", { name: "Paste text" }).click();
+  const text = '{"name": "x"}'; // the first brace switches the format to JSON
+  await page.keyboard.type(text);
+  await expect(page.getByRole("textbox", { name: "RAW text" })).toHaveText(text);
+  await expect(page.getByRole("tab", { name: "JSON" })).toHaveAttribute("aria-selected", "true");
 });

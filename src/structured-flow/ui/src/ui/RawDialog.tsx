@@ -1,5 +1,5 @@
 import { Copy, Download, X } from "lucide-react";
-import { useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { StoreApi } from "zustand";
 import { convertRaw, detectFormat, readRaw } from "../domain/rawText";
 import { serializeFlow, type FileFormat } from "../domain/serialize";
@@ -21,6 +21,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { CodeEditor } from "./CodeEditor";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { usePersistence } from "./persistenceContext";
+import { useBeforeUnload } from "./useShortcuts";
 
 interface Props {
   api: StoreApi<PersistenceState>;
@@ -57,6 +58,8 @@ export function RawDialog({ api, mode }: Props) {
   const [format, setFormat] = useState<FileFormat>(fileFormat);
   /** The text as typed, or null while it is the generated one. */
   const [typed, setTyped] = useState<string | null>(null);
+  /** The whole text was replaced: it may be a version another writer saved. */
+  const [pasted, setPasted] = useState(false);
   const [confirmClose, setConfirmClose] = useState(false);
   const [message, setMessage] = useState<Message | null>(null);
   /** Name of a file whose download cannot be verified: ask whether it arrived. */
@@ -100,8 +103,9 @@ export function RawDialog({ api, mode }: Props) {
   const apply = () => {
     if (!flow) return;
     if (mode === "paste") return api.getState().openText(flow, format);
-    store.getState().applyRaw(flow);
+    store.getState().applyRaw(flow, { pasted });
     setTyped(null);
+    setPasted(false);
     setMessage(null);
   };
 
@@ -139,25 +143,35 @@ export function RawDialog({ api, mode }: Props) {
     setMessage({ kind: "status", text: `Saved as revision ${exported.revision}` });
   };
 
-  /** The page's own shortcuts would act on the flow behind the window: keep them in here. */
-  const onKeyDown = (event: KeyboardEvent) => {
-    if (!(event.ctrlKey || event.metaKey)) return;
-    const key = event.key.toLowerCase();
-    if (key === "s") {
-      event.preventDefault();
-      event.stopPropagation();
-      apply();
-    } else if (key === "z" || key === "y") {
-      event.stopPropagation();
-    }
+  useBeforeUnload(edited);
+
+  // The page's own shortcuts would act on the flow behind the window. They listen on the document,
+  // and a click beside the window leaves the focus outside it, so catch the keys there first.
+  const onSave = useRef(() => {});
+  onSave.current = () => {
+    if (!confirmClose) apply();
   };
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey)) return;
+      const key = event.key.toLowerCase();
+      if (key === "s") {
+        event.preventDefault();
+        event.stopPropagation();
+        onSave.current();
+      } else if ((key === "z" || key === "y") && !(event.target as Element).closest?.(".cm-editor")) {
+        event.stopPropagation(); // the editor keeps its own undo
+      }
+    };
+    document.addEventListener("keydown", onKey, { capture: true });
+    return () => document.removeEventListener("keydown", onKey, { capture: true });
+  }, []);
 
   return (
     <AlertDialog open onOpenChange={(open) => !open && close()}>
       <AlertDialogContent
         ref={content}
         className="max-h-[94svh] max-w-4xl grid-cols-[minmax(0,1fr)] gap-3 overflow-y-auto"
-        onKeyDown={onKeyDown}
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           content.current?.querySelector<HTMLElement>(".cm-content")?.focus();
@@ -211,7 +225,14 @@ export function RawDialog({ api, mode }: Props) {
           )}
         </div>
 
-        <CodeEditor value={text} language={format} ariaLabel="RAW text" onChange={change} maxHeight="55svh" />
+        <CodeEditor
+          value={text}
+          language={format}
+          ariaLabel="RAW text"
+          onChange={change}
+          onReplaceAll={() => setPasted(true)}
+          maxHeight="55svh"
+        />
 
         {problems.length > 0 && (
           <div
