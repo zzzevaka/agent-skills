@@ -8,6 +8,8 @@ interface Props {
   buttonTitle?: string;
   placeholder?: string;
   className?: string;
+  /** Let long text go on to a second line instead of cutting it after the first. */
+  twoLines?: boolean;
   onCommit(value: string): void;
 }
 
@@ -19,6 +21,7 @@ export function InlineEdit({
   buttonTitle,
   placeholder,
   className,
+  twoLines = false,
   onCommit,
 }: Props) {
   const [editing, setEditing] = useState(false);
@@ -59,7 +62,9 @@ export function InlineEdit({
       aria-label={buttonLabel}
       title={buttonTitle}
       className={cn(
-        "-mx-1 max-w-full truncate rounded px-1 text-left font-[inherit] text-[length:inherit] font-semibold tracking-[inherit] transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        // the extra width makes up for -mx-1, or text that fits would lose its end
+        "-mx-1 max-w-[calc(100%+0.5rem)] rounded px-1 text-left font-[inherit] text-[length:inherit] font-semibold tracking-[inherit] transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        twoLines ? "align-top" : "truncate", // without align-top a gap opens under the clamped text
         className,
       )}
       onClick={() => {
@@ -68,7 +73,7 @@ export function InlineEdit({
         setEditing(true);
       }}
     >
-      {value || placeholder}
+      {twoLines ? <span className="line-clamp-2 break-words">{value || placeholder}</span> : value || placeholder}
     </button>
   );
 }

@@ -431,6 +431,38 @@ test("the RAW window edits the flow without console or CSP errors", async ({ pag
   expect(problems).toEqual([]);
 });
 
+/** Whether any part of the flow name in the sidebar is cut off, and how much room the name takes. */
+const flowName = (page: Page) =>
+  page.getByRole("button", { name: "Edit flow name" }).evaluate((button) => {
+    const parts = [button, ...button.querySelectorAll("*")];
+    return {
+      cut: parts.some((e) => e.scrollWidth > e.clientWidth || e.scrollHeight > e.clientHeight),
+      height: button.getBoundingClientRect().height,
+      right: button.getBoundingClientRect().right,
+      spaceBelow: button.closest("h1")!.getBoundingClientRect().bottom - button.getBoundingClientRect().bottom,
+    };
+  });
+
+test("a flow name that fits the sidebar is shown whole on one line", async ({ page }) => {
+  await openFlow(page, FLOW.replace("name: demo", "name: Model onboarding flow"));
+  expect(await flowName(page)).toMatchObject({ cut: false, height: 24, spaceBelow: 0 });
+});
+
+test("a longer flow name goes on to a second line and no further", async ({ page }) => {
+  await openFlow(page, FLOW.replace("name: demo", "name: Model onboarding flow for new partners"));
+  expect(await flowName(page)).toMatchObject({ cut: false, height: 48, spaceBelow: 0 });
+
+  const toggle = await page.getByRole("button", { name: "Toggle sidebar", exact: true }).boundingBox();
+  for (const name of ["Model onboarding flow ".repeat(6), "model_onboarding_flow_".repeat(6)]) {
+    await page.getByRole("button", { name: "Edit flow name" }).click();
+    await page.getByRole("textbox", { name: "Flow name" }).fill(name);
+    await page.keyboard.press("Enter");
+    const shown = await flowName(page);
+    expect(shown.height).toBe(48);
+    expect(shown.right).toBeLessThanOrEqual(toggle!.x);
+  }
+});
+
 test("the bottom bar fits a phone screen", async ({ page }) => {
   const width = () => page.evaluate(() => document.documentElement.scrollWidth);
   await page.setViewportSize({ width: 390, height: 760 });
