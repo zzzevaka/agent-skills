@@ -71,9 +71,18 @@ function deps(over: Partial<Deps> = {}): Deps & { downloads: string[] } {
 const click = (name: string | RegExp) => fireEvent.click(screen.getByRole("button", { name }));
 const findButton = (name: string | RegExp) => screen.findByRole("button", { name });
 
+/**
+ * Render the page and let it start up inside act(), so that React also runs its effects. Waiting for
+ * the first screen from outside is not enough: the screen can be there before its components subscribe
+ * to the stores, and a click in between shows its result only later (seen on a slow CI runner).
+ */
 async function renderRoot(d: Deps) {
-  const view = render(<Root deps={d} />);
-  await waitFor(() => expect(screen.queryByText("Loading…")).toBeNull());
+  let view!: ReturnType<typeof render>;
+  await act(async () => {
+    view = render(<Root deps={d} />);
+    await new Promise((resolve) => setTimeout(resolve, 0)); // the fake deps settle without timers
+  });
+  expect(screen.queryByText("Loading…")).toBeNull();
   return view;
 }
 

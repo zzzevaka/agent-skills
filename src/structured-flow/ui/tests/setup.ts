@@ -1,4 +1,5 @@
 import "@testing-library/jest-dom/vitest";
+import { toast } from "sonner";
 
 // jsdom lacks the layout APIs CodeMirror measures with.
 if (!Range.prototype.getClientRects) {
@@ -52,3 +53,10 @@ globalThis.setTimeout = ((handler: TimerHandler, timeout?: number, ...args: unkn
     timeout,
     ...args,
   )) as typeof setTimeout;
+
+// sonner keeps its toasts outside React and shows the active ones again in every new Toaster, so a
+// toast left over from one test would flash up in the next. This hook is registered first and so runs
+// last, after Testing Library has unmounted the page.
+afterEach(() => {
+  toast.dismiss();
+});
