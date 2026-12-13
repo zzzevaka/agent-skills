@@ -13,6 +13,7 @@ export function EditableTitle() {
         buttonLabel="Edit flow name"
         buttonTitle="Rename the flow"
         placeholder="Untitled flow"
+        twoLines
         onCommit={(value) => store.getState().apply((flow) => setMeta(flow, { name: value }))}
       />
     </h1>

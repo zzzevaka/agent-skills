@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useStore } from "zustand";
 import { realDeps, type Deps } from "../io/deps";
 import { bootstrap, type BootResult } from "../io/bootstrap";
 import { createPersistence } from "../io/persistence";
@@ -20,30 +21,30 @@ function Session({ boot, deps }: { boot: BootResult; deps: Deps }) {
         adapter: boot.adapter,
         notice: boot.notice,
         needsPermission: boot.needsPermission,
+        started: boot.started,
         deps,
       }),
     };
   });
-  const [started, setStarted] = useState(boot.started);
-
-  /** Run a file action from the start screen; continue to the editor when a file got loaded. */
-  const startAfter = async (action: () => Promise<void>) => {
-    await action();
-    if (store.getState().source !== null) setStarted(true);
-  };
+  const started = useStore(persistence, (s) => s.started);
+  const fsSupported = useStore(persistence, (s) => s.fsSupported);
+  const sandboxed = useStore(persistence, (s) => s.sandboxed);
+  const actions = persistence.getState();
 
   return (
     <FlowStoreProvider store={store}>
       <PersistenceProvider api={persistence}>
         {started ? (
-          <App onSave={() => void persistence.getState().save()} />
+          <App onSave={() => void actions.save()} />
         ) : (
           <StartScreen
             rememberedName={boot.needsPermission ? (boot.adapter?.name ?? null) : null}
-            fsSupported={deps.fsSupported}
-            onOpen={() => void startAfter(() => persistence.getState().openFile())}
-            onReopen={() => void startAfter(() => persistence.getState().reload())}
-            onNew={() => setStarted(true)}
+            fsSupported={fsSupported}
+            sandboxed={sandboxed}
+            onOpen={() => void actions.openFile()}
+            onPaste={() => actions.openRaw("paste")}
+            onReopen={() => void actions.reload()}
+            onNew={() => void actions.newFlow()}
           />
         )}
         <Dialogs />

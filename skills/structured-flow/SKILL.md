@@ -150,6 +150,10 @@ and revision, and a Save button appears when something has changed.
   opened file in place and remembers it: reloading the page re-reads it (the
   browser may ask permission again first). Other browsers open the file for
   viewing and editing, and Save downloads a copy to put in its place.
+- In a sandboxed preview (the page shown inside another app) the page cannot write
+  files. The user opens the flow with **Open file** or **Paste text**, and **Save**
+  shows the text to copy into the flow file. Once it is there, validate the file
+  and run `get_flow` again, as after any other save.
 - Every save from the page increments `revision`, like a script command does.
   After the user says they saved changes, run `get_flow` again and use the new
   revision; never reuse an older one.

@@ -3,6 +3,7 @@
  * and remember the handle across page reloads (IndexedDB).
  */
 import type { FlowFileAdapter } from "./adapter";
+import { isSandboxed } from "./sandbox";
 
 type Mode = "read" | "readwrite";
 type PermissionResult = "granted" | "prompt" | "denied";
@@ -33,7 +34,8 @@ export function fsAccessSupported(): boolean {
   return (
     typeof window !== "undefined" &&
     typeof window.showOpenFilePicker === "function" &&
-    typeof window.showSaveFilePicker === "function"
+    typeof window.showSaveFilePicker === "function" &&
+    !isSandboxed()
   );
 }
 

@@ -55,7 +55,7 @@ export function AppSidebar({ route }: { route: Route }) {
     <Sidebar collapsible="icon">
       <SidebarHeader>
         <div className="flex items-start justify-between gap-2 group-data-[collapsible=icon]:justify-center">
-          <div className="min-w-0 px-1 pt-1 group-data-[collapsible=icon]:hidden">
+          <div className="min-w-0 flex-1 px-1 pt-1 group-data-[collapsible=icon]:hidden">
             <EditableTitle />
             <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground">
               {`rev ${revision}${source ? ` · ${source}` : ""}`}

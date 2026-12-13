@@ -1,3 +1,4 @@
+import { EditorView } from "@codemirror/view";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { parseFlow } from "../src/domain/flow";
 import { parseText, serializeFlow } from "../src/domain/serialize";
@@ -70,9 +71,18 @@ function deps(over: Partial<Deps> = {}): Deps & { downloads: string[] } {
 const click = (name: string | RegExp) => fireEvent.click(screen.getByRole("button", { name }));
 const findButton = (name: string | RegExp) => screen.findByRole("button", { name });
 
+/**
+ * Render the page and let it start up inside act(), so that React also runs its effects. Waiting for
+ * the first screen from outside is not enough: the screen can be there before its components subscribe
+ * to the stores, and a click in between shows its result only later (seen on a slow CI runner).
+ */
 async function renderRoot(d: Deps) {
-  const view = render(<Root deps={d} />);
-  await waitFor(() => expect(screen.queryByText("Loading…")).toBeNull());
+  let view!: ReturnType<typeof render>;
+  await act(async () => {
+    view = render(<Root deps={d} />);
+    await new Promise((resolve) => setTimeout(resolve, 0)); // the fake deps settle without timers
+  });
+  expect(screen.queryByText("Loading…")).toBeNull();
   return view;
 }
 
@@ -289,5 +299,68 @@ describe("browsers without file access", () => {
     expect(screen.queryByRole("button", { name: "Reload from file" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Save as" })).toBeNull();
     expect(screen.getByRole("button", { name: "Open file" })).toBeInTheDocument();
+  });
+});
+
+describe("sandboxed page", () => {
+  const sandboxed = (): Partial<Deps> => ({
+    sandboxed: true,
+    fsSupported: false,
+    pickFile: async () => ({ text: yamlOf(10), name: "flow.yaml" }),
+  });
+
+  it("the_start_screen_explains_the_sandbox", async () => {
+    await renderRoot(deps(sandboxed()));
+    expect(screen.getByText(/cannot write files here/i)).toBeInTheDocument();
+    expect(screen.queryByText(/downloads a copy/i)).toBeNull();
+  });
+
+  it("save_as_is_hidden_in_a_sandbox", async () => {
+    await renderRoot(deps(sandboxed()));
+    click("Open file");
+    await screen.findByText("rev 10 · flow.yaml");
+    expect(screen.queryByRole("button", { name: "Save as" })).toBeNull();
+  });
+});
+
+describe("paste text", () => {
+  const dialog = () => screen.getByRole("alertdialog", { name: "RAW" });
+  const paste = (text: string) =>
+    act(() => {
+      const view = EditorView.findFromDOM(dialog().querySelector(".cm-editor") as HTMLElement)!;
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } });
+    });
+
+  it("paste_text_opens_a_flow", async () => {
+    await renderRoot(deps());
+    click("Paste text");
+    expect(within(dialog()).queryByRole("button", { name: "Copy" })).toBeNull();
+    expect(within(dialog()).queryByRole("button", { name: "Download" })).toBeNull();
+    expect(within(dialog()).queryByRole("alert")).toBeNull();
+    expect(within(dialog()).getByRole("button", { name: "Apply" })).toBeDisabled();
+    paste(serializeFlow(flow(7, "pasted goal"), "json"));
+    expect(within(dialog()).getByRole("tab", { name: "JSON" })).toHaveAttribute("aria-selected", "true");
+    fireEvent.click(within(dialog()).getByRole("button", { name: "Apply" }));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("My flow");
+    expect(screen.getByTestId("revision-badge")).toHaveTextContent(/^rev 7$/);
+    expect(screen.getByText("pasted goal")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+  });
+
+  it("paste_text_lists_problems_and_stays_on_the_start_screen", async () => {
+    await renderRoot(deps());
+    click("Paste text");
+    paste("name: x\ngoal: g\nstages: []\n");
+    expect(within(dialog()).getByRole("alert")).toHaveTextContent("flow must contain at least one stage");
+    expect(within(dialog()).getByRole("button", { name: "Apply" })).toBeDisabled();
+    fireEvent.click(within(dialog()).getByRole("button", { name: "Close" }));
+    fireEvent.click(
+      within(screen.getByRole("alertdialog", { name: "Close without applying?" })).getByRole("button", {
+        name: "Discard edits",
+      }),
+    );
+    expect(screen.getByRole("button", { name: "Paste text" })).toBeInTheDocument();
   });
 });

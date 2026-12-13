@@ -9,11 +9,10 @@ export function RevisionBadge() {
   const baseline = useFlowStore((s) => s.baseline.revision);
   const dirty = useFlowStore((s) => s.dirty);
   const override = useFlowStore((s) => s.revisionOverride);
+  const next = useFlowStore((s) => s.nextRevision());
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
-
-  const next = override ?? baseline + 1;
 
   const apply = () => {
     const parsed = value.trim() === "" ? Number.NaN : Number(value);

@@ -10,6 +10,7 @@ import {
   saveAs,
 } from "./fsAccess";
 import { pickFile } from "./openInput";
+import { isSandboxed } from "./sandbox";
 import { saveFlow } from "./saveFlow";
 
 type Permission = "granted" | "prompt" | "denied";
@@ -17,6 +18,8 @@ type Permission = "granted" | "prompt" | "denied";
 /** Everything persistence needs from the browser, so tests can replace it. */
 export interface Deps {
   fsSupported: boolean;
+  /** The browser refuses file pickers and may block downloads without saying so. */
+  sandboxed?: boolean;
   connectFile(): Promise<FlowFileAdapter>;
   saveAs(name: string, text: string): Promise<FlowFileAdapter>;
   pickFile(): Promise<{ text: string; name: string } | null>;
@@ -31,6 +34,7 @@ export interface Deps {
 export function realDeps(): Deps {
   return {
     fsSupported: fsAccessSupported(),
+    sandboxed: isSandboxed(),
     connectFile,
     saveAs,
     pickFile,

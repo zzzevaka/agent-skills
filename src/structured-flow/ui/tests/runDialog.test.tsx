@@ -6,6 +6,7 @@ import { createFlowStore, FlowStoreProvider } from "../src/store/flowStore";
 import { App } from "../src/ui/App";
 import { HARNESSES, installCommand, runCommands, runFileName } from "../src/ui/runCommands";
 import * as download from "../src/io/download";
+import * as clipboard from "../src/io/clipboard";
 
 const FLOW = { name: "My flow", goal: "g", revision: 4, stages: [{ name: "a", prompt: "p" }] };
 
@@ -100,6 +101,17 @@ describe("run dialog", () => {
     const { user } = setup(null);
     await open(user);
     expect(screen.getByRole("button", { name: "Download flow.yaml" })).toBeInTheDocument();
+  });
+
+  it("copy_buttons_use_the_copy_helper_and_say_copied_only_when_it_worked", async () => {
+    const copy = vi.spyOn(clipboard, "copyText").mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const { user } = setup();
+    await open(user);
+    await user.click(screen.getByRole("button", { name: "Copy install command" }));
+    expect(copy).toHaveBeenCalledWith(expect.stringContaining("npx skills add"));
+    expect(screen.queryByRole("button", { name: /copied$/ })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Copy install command" }));
+    expect(await screen.findByRole("button", { name: "Copy install command: copied" })).toBeInTheDocument();
   });
 
   it("close_dismisses_the_dialog", async () => {

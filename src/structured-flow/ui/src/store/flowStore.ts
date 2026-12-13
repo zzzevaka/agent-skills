@@ -44,6 +44,10 @@ export interface FlowState {
   canUndo: boolean;
   canRedo: boolean;
   lastError: string | null;
+  /** The last unsaved draft that was copied or downloaded, and the revision it carried. */
+  exported: { draft: Flow; revision: number } | null;
+  /** The highest revision this file's text was copied or downloaded with. */
+  usedRevision: number;
   apply(op: (flow: Flow) => Flow, options?: ApplyOptions): void;
   editSchemaText(name: string, text: string): void;
   setRevisionOverride(revision: number | null): void;
@@ -56,7 +60,18 @@ export interface FlowState {
    * baseline.
    */
   markSaved(saved: Flow, savedFrom?: Flow): void;
-  replaceFromDisk(flow: Flow): void;
+  /** `sameFile`: another version of the open file, whose exported revisions stay used up. */
+  replaceFromDisk(flow: Flow, options?: { sameFile?: boolean }): void;
+  /**
+   * Replace the draft with a flow read from the RAW text, as one undoable edit.
+   * A revision other than the one shown is taken from the text. So is the same
+   * one in `pasted` text: another writer may have used it for its own changes.
+   */
+  applyRaw(flow: Flow, options?: { pasted?: boolean }): void;
+  /** What Save would write: the draft, with the next revision when it has changes. */
+  exportedFlow(): Flow;
+  /** The exported flow left the page: its revision is used up once the draft changes. */
+  noteExported(): void;
   /** Change where the flow lives (name shown in the header, file format) without editing it. */
   setFile(file: { source: string | null; format: FileFormat }): void;
   nextRevision(): number;
@@ -109,9 +124,10 @@ export function createFlowStore(init: StoreInit): StoreApi<FlowState> {
       baseline: Flow = get().baseline,
     ) => ({
       draft,
-      // The revision field only changes by saving, so it never counts as an edit.
+      // Only a revision brought in by the RAW text, higher than the saved one, counts as an edit.
       dirty:
         override !== null ||
+        draft.revision > baseline.revision ||
         !deepEqual({ ...draft, revision: 0 }, { ...baseline, revision: 0 }),
       errors: [...invariantErrors(draft), ...Object.values(extraErrors)],
       warnings: runtimeWarnings(draft),
@@ -133,12 +149,19 @@ export function createFlowStore(init: StoreInit): StoreApi<FlowState> {
       });
     };
 
+    /** A revision set by hand is good for one export: the next change drops it. */
+    const liveOverride = () => {
+      const { revisionOverride, exported } = get();
+      return exported !== null && exported.revision === revisionOverride ? null : revisionOverride;
+    };
+
     /** Make `next` the draft, recording history (merged with the previous step when coalescing). */
     const change = (
       next: Flow,
       coalesce: string | undefined,
       extraErrors: Record<string, string>,
       buffers: Record<string, SchemaBuffer>,
+      override: number | null = liveOverride(),
     ) => {
       const now = Date.now();
       const merge =
@@ -150,18 +173,21 @@ export function createFlowStore(init: StoreInit): StoreApi<FlowState> {
       const pruned = prune(next, extraErrors, buffers);
       set({
         lastError: null,
+        revisionOverride: override,
         ...pruned,
-        ...view(next, get().revisionOverride, pruned.extraErrors),
+        ...view(next, override, pruned.extraErrors),
       });
     };
 
     const travel = (target: Flow) => {
       lastKey = null;
+      const override = liveOverride();
       set({
         lastError: null,
         extraErrors: {},
         schemaBuffers: {},
-        ...view(target, get().revisionOverride, {}),
+        revisionOverride: override,
+        ...view(target, override, {}),
       });
     };
 
@@ -173,6 +199,8 @@ export function createFlowStore(init: StoreInit): StoreApi<FlowState> {
       lastError: null,
       extraErrors: {},
       schemaBuffers: {},
+      exported: null,
+      usedRevision: 0,
       ...view(init.flow, null, {}, init.flow),
 
       apply(op, options = {}) {
@@ -274,8 +302,31 @@ export function createFlowStore(init: StoreInit): StoreApi<FlowState> {
         reset(saved);
       },
 
-      replaceFromDisk(flow) {
+      replaceFromDisk(flow, options = {}) {
+        set(options.sameFile ? { exported: null } : { exported: null, usedRevision: 0 });
         reset(flow);
+      },
+
+      applyRaw(flow, options = {}) {
+        const { draft, revisionOverride } = get();
+        const shown = !options.pasted && flow.revision === get().exportedFlow().revision;
+        const next: Flow = shown ? { ...flow, revision: draft.revision } : flow;
+        if (deepEqual(next, draft) && (shown || revisionOverride === null)) return;
+        change(next, undefined, {}, {}, shown ? liveOverride() : null);
+      },
+
+      exportedFlow() {
+        const { draft, baseline, dirty } = get();
+        return { ...draft, revision: dirty ? get().nextRevision() : baseline.revision };
+      },
+
+      noteExported() {
+        if (!get().dirty) return;
+        const revision = get().nextRevision();
+        set({
+          exported: { draft: get().draft, revision },
+          usedRevision: Math.max(get().usedRevision, revision),
+        });
       },
 
       setFile(file) {
@@ -283,7 +334,14 @@ export function createFlowStore(init: StoreInit): StoreApi<FlowState> {
       },
 
       nextRevision() {
-        return get().revisionOverride ?? get().baseline.revision + 1;
+        const { revisionOverride, exported, usedRevision, draft, baseline } = get();
+        if (revisionOverride !== null) return revisionOverride;
+        const known = Math.max(baseline.revision, draft.revision);
+        // Content that already left the page under the highest revision keeps it.
+        if (exported?.draft === draft && exported.revision === usedRevision && usedRevision > known) {
+          return usedRevision;
+        }
+        return Math.max(known, usedRevision) + 1;
       },
     };
   });

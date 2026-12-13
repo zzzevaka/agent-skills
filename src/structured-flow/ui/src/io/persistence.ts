@@ -6,6 +6,7 @@ import type { FlowState } from "../store/flowStore";
 import type { FlowFileAdapter } from "./adapter";
 import { LAST_FILE_KEY, blankInit, type Notice } from "./bootstrap";
 import type { Deps } from "./deps";
+import { basename, suggestedName } from "./fileName";
 
 export type { Deps };
 import { flowFromText, readFlowFrom } from "./readFlow";
@@ -19,15 +20,23 @@ export interface Confirmation {
   onConfirm(): Promise<void>;
 }
 
+export type RawMode = "flow" | "paste";
+
 export interface PersistenceState {
   adapter: FlowFileAdapter | null;
   fsSupported: boolean;
+  /** Files are out of reach: Open reads a picked file, Save shows the text to copy or download. */
+  sandboxed: boolean;
+  /** A flow is open or was created; otherwise the start screen shows. */
+  started: boolean;
   notice: Notice | null;
   /** The file on disk is at another revision than this page was based on. */
   conflict: { diskRevision: number } | null;
   confirm: Confirmation | null;
   needsPermission: boolean;
   busy: boolean;
+  /** The RAW window: closed, showing the flow, or empty for pasting a new flow. */
+  raw: "closed" | RawMode;
   save(): Promise<void>;
   saveAs(): Promise<void>;
   newFlow(): Promise<void>;
@@ -36,6 +45,12 @@ export interface PersistenceState {
   resolveConflict(choice: ConflictChoice): Promise<void>;
   cancelConfirm(): void;
   dismissNotice(): void;
+  openRaw(mode: RawMode): void;
+  closeRaw(): void;
+  /** Open a flow pasted as text: a clean start, not tied to any file. */
+  openText(flow: Flow, format: FileFormat): void;
+  /** In a sandbox, the exported text is the saved file: its flow becomes the new baseline. */
+  markExported(): void;
 }
 
 export interface PersistenceInit {
@@ -43,22 +58,21 @@ export interface PersistenceInit {
   adapter: FlowFileAdapter | null;
   notice: Notice | null;
   needsPermission: boolean;
+  started?: boolean;
   deps: Deps;
 }
 
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
-const isAbort = (err: unknown) =>
-  typeof err === "object" && err !== null && (err as { name?: unknown }).name === "AbortError";
+const isNamed = (err: unknown, name: string) =>
+  typeof err === "object" && err !== null && (err as { name?: unknown }).name === name;
+const isAbort = (err: unknown) => isNamed(err, "AbortError");
+/** A picker the browser will not show in this page at all. */
+const isRefused = (err: unknown) => isNamed(err, "SecurityError");
 
-function suggestedName(name: string, format: FileFormat): string {
-  const slug = name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-  return `${slug || "flow"}.${format}`;
-}
 
-const basename = (path: string) => path.split(/[\\/]/).pop() || path;
+/** The revision that replaces a file changed by another writer: above both its own and the page's. */
+export const overwriteRevision = (diskRevision: number, nextRevision: number) =>
+  Math.max(diskRevision + 1, nextRevision);
 
 export function createPersistence(init: PersistenceInit): StoreApi<PersistenceState> {
   const { store, deps } = init;
@@ -66,6 +80,13 @@ export function createPersistence(init: PersistenceInit): StoreApi<PersistenceSt
   return createStore<PersistenceState>()((set, get) => {
     const info = (text: string) => set({ notice: { kind: "info", text } });
     const fail = (text: string) => set({ notice: { kind: "error", text } });
+
+    const isOpen = (name: string) => {
+      const { source } = store.getState();
+      return source !== null && basename(source) === name;
+    };
+
+    const enterSandbox = () => set({ sandboxed: true, fsSupported: false });
 
     const rememberFile = (adapter: FlowFileAdapter) => deps.rememberHandle(LAST_FILE_KEY, adapter);
 
@@ -82,9 +103,9 @@ export function createPersistence(init: PersistenceInit): StoreApi<PersistenceSt
         }
       }
       const { flow, format } = await readFlowFrom(adapter, store.getState().format);
-      store.getState().replaceFromDisk(flow);
+      store.getState().replaceFromDisk(flow, { sameFile: true });
       store.getState().setFile({ source: store.getState().source ?? adapter.name, format });
-      set({ needsPermission: false });
+      set({ needsPermission: false, started: true });
       return flow;
     };
 
@@ -122,10 +143,14 @@ export function createPersistence(init: PersistenceInit): StoreApi<PersistenceSt
       const candidate: Flow = { ...draft, revision: store.getState().nextRevision() };
       const errors = invariantErrors(candidate);
       if (errors.length) return fail(errors.join("; "));
-      const adapter = await deps.saveAs(
-        suggestedName(candidate.name, format),
-        serializeFlow(candidate, format),
-      );
+      let adapter: FlowFileAdapter;
+      try {
+        adapter = await deps.saveAs(suggestedName(candidate.name, format), serializeFlow(candidate, format));
+      } catch (err) {
+        if (!isRefused(err)) throw err;
+        enterSandbox();
+        return get().openRaw("flow");
+      }
       const savedFormat = formatFromName(adapter.name) ?? format;
       store.getState().markSaved(candidate, savedFrom);
       adopt(adapter, adapter.name, savedFormat);
@@ -157,7 +182,8 @@ export function createPersistence(init: PersistenceInit): StoreApi<PersistenceSt
       let adapter = get().adapter;
 
       if (!adapter) {
-        if (!deps.fsSupported) {
+        if (get().sandboxed) return get().openRaw("flow");
+        if (!get().fsSupported) {
           adapter = deps.downloadAdapter(
             state.source ? basename(state.source) : suggestedName(state.draft.name, state.format),
           );
@@ -183,11 +209,14 @@ export function createPersistence(init: PersistenceInit): StoreApi<PersistenceSt
     return {
       adapter: init.adapter,
       fsSupported: deps.fsSupported,
+      sandboxed: deps.sandboxed ?? false,
+      started: init.started ?? false,
       notice: init.notice,
       conflict: null,
       confirm: null,
       needsPermission: init.needsPermission,
       busy: false,
+      raw: "closed",
 
       save: () => guarded(doSave),
       saveAs: () => guarded(writeCopy),
@@ -203,21 +232,35 @@ export function createPersistence(init: PersistenceInit): StoreApi<PersistenceSt
 
       openFile: async () => {
         await discardingEdits("Open another file?", async () => {
-          if (deps.fsSupported) {
-            const adapter = await deps.connectFile();
+          let adapter: FlowFileAdapter | null = null;
+          if (get().fsSupported) {
+            try {
+              adapter = await deps.connectFile();
+            } catch (err) {
+              if (!isRefused(err)) throw err;
+              enterSandbox();
+            }
+          }
+          if (adapter) {
             const { flow, format } = await readFlowFrom(adapter, store.getState().format);
-            store.getState().replaceFromDisk(flow);
+            store.getState().replaceFromDisk(flow, { sameFile: isOpen(adapter.name) });
             adopt(adapter, adapter.name, format);
+            set({ started: true });
             await rememberFile(adapter);
             info(`Opened ${adapter.name} (revision ${flow.revision})`);
-          } else {
-            const file = await deps.pickFile();
-            if (!file) return;
-            const { flow, format } = flowFromText(file.text, file.name, store.getState().format);
-            store.getState().replaceFromDisk(flow);
-            adopt(null, file.name, format);
-            info(`Opened ${file.name}. This browser cannot save in place: Save downloads a copy.`);
+            return;
           }
+          const file = await deps.pickFile();
+          if (!file) return;
+          const { flow, format } = flowFromText(file.text, file.name, store.getState().format);
+          store.getState().replaceFromDisk(flow, { sameFile: isOpen(file.name) });
+          adopt(null, file.name, format);
+          set({ started: true });
+          info(
+            get().sandboxed
+              ? `Opened ${file.name}. This page cannot write files here: Save shows the text to copy or download.`
+              : `Opened ${file.name}. This browser cannot save in place: Save downloads a copy.`,
+          );
         });
       },
 
@@ -226,7 +269,7 @@ export function createPersistence(init: PersistenceInit): StoreApi<PersistenceSt
           const blank = blankInit();
           store.getState().replaceFromDisk(blank.flow);
           store.getState().setFile({ source: blank.source, format: blank.format });
-          set({ adapter: null, notice: null, needsPermission: false });
+          set({ adapter: null, notice: null, needsPermission: false, started: true });
         });
       },
 
@@ -252,7 +295,7 @@ export function createPersistence(init: PersistenceInit): StoreApi<PersistenceSt
             adapter,
             draft: savedFrom,
             baselineRevision: state.baseline.revision,
-            revision: conflict.diskRevision + 1,
+            revision: overwriteRevision(conflict.diskRevision, state.nextRevision()),
             format: state.format,
             skipCheck: true,
           });
@@ -263,6 +306,19 @@ export function createPersistence(init: PersistenceInit): StoreApi<PersistenceSt
 
       cancelConfirm: () => set({ confirm: null }),
       dismissNotice: () => set({ notice: null }),
+      // An info notice would cover the window's buttons; an error stays until it is dismissed.
+      openRaw: (mode) => set((s) => ({ raw: mode, notice: s.notice?.kind === "error" ? s.notice : null })),
+      closeRaw: () => set({ raw: "closed" }),
+
+      openText: (flow, format) => {
+        store.getState().replaceFromDisk(flow);
+        store.getState().setFile({ source: null, format });
+        set({ adapter: null, notice: null, needsPermission: false, raw: "closed", started: true });
+      },
+
+      markExported: () => {
+        if (store.getState().dirty) store.getState().markSaved(store.getState().exportedFlow());
+      },
     };
   });
 }

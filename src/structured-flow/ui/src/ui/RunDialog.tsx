@@ -1,6 +1,7 @@
 import { Check, Copy, Download } from "lucide-react";
 import { useEffect, useState } from "react";
 import { serializeFlow } from "../domain/serialize";
+import { copyText } from "../io/clipboard";
 import { downloadText } from "../io/download";
 import { useFlowStore } from "../store/flowStore";
 import {
@@ -43,10 +44,7 @@ function CopyButton({ text, label }: { text: string; label: string }) {
       aria-label={copied ? `${label}: copied` : label}
       title="Copy"
       onClick={() => {
-        navigator.clipboard?.writeText(text).then(
-          () => setCopied(true),
-          () => {},
-        );
+        void copyText(text).then(setCopied);
       }}
     >
       {copied ? <Check /> : <Copy />}

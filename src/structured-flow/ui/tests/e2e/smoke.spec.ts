@@ -1,14 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-
-const VIEWER = resolve(process.cwd(), "../../../skills/structured-flow/assets/flow-ui.html");
-const SCRIPTS = resolve(process.cwd(), "../../../skills/structured-flow/scripts");
-
-const validate = (path: string) =>
-  execFileSync("python3", [join(SCRIPTS, "validate.py"), "-p", path], { encoding: "utf-8" }).trim();
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { VIEWER, validate, workspace } from "./helpers";
 
 const FLOW = `name: demo
 goal: Demo goal
@@ -20,10 +13,6 @@ stages:
   - name: third
     prompt: Do the third thing
 `;
-
-function workspace(): string {
-  return mkdtempSync(join(tmpdir(), "structured-flow-e2e-"));
-}
 
 function flowFile(text = FLOW, name = "flow.yaml"): { folder: string; path: string } {
   const folder = workspace();
@@ -413,4 +402,102 @@ test("text typed in one stage stays with that stage when another is opened right
   expect(text).toContain("Do the first thing ZZZ");
   expect(text).toContain("Do the second thing");
   expect(text).not.toContain("second thing ZZZ");
+});
+
+test("the RAW window edits the flow without console or CSP errors", async ({ page }) => {
+  const { folder, problems } = await openFlow(page);
+  await page.getByRole("button", { name: "RAW", exact: true }).click();
+  const raw = page.getByRole("alertdialog", { name: "RAW" });
+  await expect(raw.getByRole("textbox", { name: "RAW text" })).toBeFocused();
+
+  await page.keyboard.press("ControlOrMeta+Home");
+  await page.keyboard.press("End");
+  await page.keyboard.type("-raw"); // the first line is `name: demo`
+  const unnamed = await page.$$eval('[role="alertdialog"] button', (buttons) =>
+    buttons
+      .filter((b) => !(b.getAttribute("aria-label") || b.textContent?.trim() || b.getAttribute("title")))
+      .map((b) => b.outerHTML),
+  );
+  expect(unnamed).toEqual([]);
+  await raw.getByRole("button", { name: "Apply" }).click();
+  await raw.getByRole("tab", { name: "JSON" }).click();
+  await expect(raw.locator(".cm-content")).toContainText('"name": "demo-raw"');
+  await raw.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("demo-raw");
+
+  const saved = await saveDownload(page, folder);
+  expect(validate(saved.path)).toContain("Flow file is valid");
+  expect(readFileSync(saved.path, "utf-8")).toContain("revision: 1");
+  expect(problems).toEqual([]);
+});
+
+/** Whether any part of the flow name in the sidebar is cut off, and how much room the name takes. */
+const flowName = (page: Page) =>
+  page.getByRole("button", { name: "Edit flow name" }).evaluate((button) => {
+    const parts = [button, ...button.querySelectorAll("*")];
+    return {
+      cut: parts.some((e) => e.scrollWidth > e.clientWidth || e.scrollHeight > e.clientHeight),
+      height: button.getBoundingClientRect().height,
+      right: button.getBoundingClientRect().right,
+      spaceBelow: button.closest("h1")!.getBoundingClientRect().bottom - button.getBoundingClientRect().bottom,
+    };
+  });
+
+test("a flow name that fits the sidebar is shown whole on one line", async ({ page }) => {
+  await openFlow(page, FLOW.replace("name: demo", "name: Model onboarding flow"));
+  expect(await flowName(page)).toMatchObject({ cut: false, height: 24, spaceBelow: 0 });
+});
+
+test("a longer flow name goes on to a second line and no further", async ({ page }) => {
+  await openFlow(page, FLOW.replace("name: demo", "name: Model onboarding flow for new partners"));
+  expect(await flowName(page)).toMatchObject({ cut: false, height: 48, spaceBelow: 0 });
+
+  const toggle = await page.getByRole("button", { name: "Toggle sidebar", exact: true }).boundingBox();
+  for (const name of ["Model onboarding flow ".repeat(6), "model_onboarding_flow_".repeat(6)]) {
+    await page.getByRole("button", { name: "Edit flow name" }).click();
+    await page.getByRole("textbox", { name: "Flow name" }).fill(name);
+    await page.keyboard.press("Enter");
+    const shown = await flowName(page);
+    expect(shown.height).toBe(48);
+    expect(shown.right).toBeLessThanOrEqual(toggle!.x);
+  }
+});
+
+test("the bottom bar fits a phone screen", async ({ page }) => {
+  const width = () => page.evaluate(() => document.documentElement.scrollWidth);
+  await page.setViewportSize({ width: 390, height: 760 });
+  await openFlow(page, FLOW + "revision: 99\n");
+  await expect(page.getByRole("button", { name: "RAW", exact: true })).toBeVisible();
+  expect(await width()).toBe(390);
+
+  await page.getByRole("button", { name: "Toggle sidebar" }).click();
+  await page.getByRole("button", { name: "Add stage" }).click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("revision-badge")).toContainText("rev 99 → 100");
+  expect(await width()).toBe(390);
+});
+
+test("Ctrl+S after a click beside the RAW window applies and does not save", async ({ page }) => {
+  await openFlow(page);
+  let downloads = 0;
+  page.on("download", () => downloads++);
+  await page.getByRole("button", { name: "Add stage" }).click(); // an unsaved change behind the window
+  await page.getByRole("button", { name: "RAW", exact: true }).click();
+  await page.keyboard.press("ControlOrMeta+Home");
+  await page.keyboard.press("End");
+  await page.keyboard.type("-typed");
+  await page.mouse.click(5, 5);
+  await page.keyboard.press("ControlOrMeta+S");
+  await expect(page.getByRole("heading", { level: 1, includeHidden: true })).toHaveText("demo-typed");
+  await page.waitForTimeout(300);
+  expect(downloads).toBe(0);
+});
+
+test("typing JSON into the Paste text window keeps every key", async ({ page }) => {
+  await openViewer(page);
+  await page.getByRole("button", { name: "Paste text" }).click();
+  const text = '{"name": "x"}'; // the first brace switches the format to JSON
+  await page.keyboard.type(text);
+  await expect(page.getByRole("textbox", { name: "RAW text" })).toHaveText(text);
+  await expect(page.getByRole("tab", { name: "JSON" })).toHaveAttribute("aria-selected", "true");
 });

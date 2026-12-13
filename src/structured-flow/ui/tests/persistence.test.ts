@@ -4,7 +4,7 @@ import type { Flow } from "../src/domain/types";
 import { setMeta } from "../src/domain/ops";
 import type { FlowFileAdapter } from "../src/io/adapter";
 import { LAST_FILE_KEY, bootstrap } from "../src/io/bootstrap";
-import { createPersistence, type Deps } from "../src/io/persistence";
+import { createPersistence, overwriteRevision, type Deps } from "../src/io/persistence";
 import { saveFlow } from "../src/io/saveFlow";
 import { createFlowStore } from "../src/store/flowStore";
 
@@ -284,6 +284,14 @@ describe("revision conflicts", () => {
     expect(store.getState().baseline.revision).toBe(15);
   });
 
+  it("conflict_overwrite_never_goes_below_the_next_revision", async () => {
+    const { persistence, adapter, store } = await conflicted(); // 14 is on disk
+    store.getState().applyRaw({ ...flow(20, "pasted") }, { pasted: true });
+    expect(overwriteRevision(14, store.getState().nextRevision())).toBe(21);
+    await persistence.getState().resolveConflict("overwrite");
+    expect(parseFlow(parseText(adapter.writes[0], "yaml"))).toMatchObject({ revision: 21, goal: "pasted" });
+  });
+
   it("conflict_reload_takes_the_disk_version_and_drops_the_edits", async () => {
     const { persistence, adapter, store } = await conflicted();
     await persistence.getState().resolveConflict("reload");
@@ -513,5 +521,156 @@ describe("final review fixes", () => {
     expect(store.getState().baseline.revision).toBe(11);
     expect(store.getState().draft.goal).toBe("typed during the save");
     expect(store.getState().dirty).toBe(true);
+  });
+});
+
+describe("sandboxed page", () => {
+  const picked = { text: yamlOf(20, "picked"), name: "picked.yaml" };
+
+  it("a_refused_picker_switches_to_sandbox_mode", async () => {
+    const { store, persistence } = setup({
+      d: {
+        connectFile: async () => {
+          throw new DOMException("Sandboxed documents aren't allowed to show a file picker.", "SecurityError");
+        },
+        pickFile: async () => picked,
+      },
+    });
+    await persistence.getState().openFile();
+    expect(persistence.getState()).toMatchObject({ sandboxed: true, fsSupported: false, started: true });
+    expect(store.getState()).toMatchObject({ source: "picked.yaml", dirty: false });
+    expect(store.getState().draft.revision).toBe(20);
+    expect(persistence.getState().notice?.text).toBe(
+      "Opened picked.yaml. This page cannot write files here: Save shows the text to copy or download.",
+    );
+  });
+
+  it("a_refused_save_picker_opens_raw", async () => {
+    const { store, persistence } = setup({
+      dirty: true,
+      d: {
+        saveAs: async () => {
+          throw new DOMException("Sandboxed documents aren't allowed to show a file picker.", "SecurityError");
+        },
+      },
+    });
+    persistence.setState({ adapter: null });
+    await persistence.getState().save();
+    expect(persistence.getState()).toMatchObject({ raw: "flow", sandboxed: true, fsSupported: false, notice: null });
+    expect(store.getState().dirty).toBe(true);
+  });
+
+  it("saving_in_a_sandbox_opens_raw_and_downloads_nothing", async () => {
+    const { store, persistence, d } = setup({ fsSupported: false, dirty: true, d: { sandboxed: true } });
+    expect(persistence.getState().sandboxed).toBe(true);
+    await persistence.getState().save();
+    expect(persistence.getState().raw).toBe("flow");
+    expect(d.calls.filter((c) => c.startsWith("download:"))).toEqual([]);
+    expect(store.getState().dirty).toBe(true);
+  });
+
+  it("saving_in_a_sandbox_clears_an_info_notice_too", async () => {
+    const { persistence } = setup({ fsSupported: false, dirty: true, d: { sandboxed: true } });
+    persistence.setState({ notice: { kind: "info", text: "Opened flow.yaml" } });
+    await persistence.getState().save();
+    expect(persistence.getState()).toMatchObject({ raw: "flow", notice: null });
+  });
+
+  it("saving_in_a_sandbox_without_changes_does_nothing", async () => {
+    const { persistence } = setup({ fsSupported: false, d: { sandboxed: true } });
+    await persistence.getState().save();
+    expect(persistence.getState().raw).toBe("closed");
+  });
+
+  it("mark_exported_makes_the_exported_flow_the_baseline", () => {
+    const { store, persistence } = setup({ fsSupported: false, dirty: true, d: { sandboxed: true } });
+    persistence.getState().markExported();
+    expect(store.getState()).toMatchObject({ dirty: false });
+    expect(store.getState().baseline).toMatchObject({ revision: 11, goal: "edited" });
+    store.getState().apply((f) => setMeta(f, { goal: "again" }));
+    expect(store.getState().nextRevision()).toBe(12);
+  });
+
+  it("opening_raw_clears_an_info_notice_but_keeps_an_error", () => {
+    const { persistence } = setup();
+    persistence.setState({ notice: { kind: "info", text: "Opened flow.yaml" } });
+    persistence.getState().openRaw("flow");
+    expect(persistence.getState().notice).toBeNull(); // it would cover the window's buttons
+    const error = { kind: "error" as const, text: "Could not read flow.yaml" };
+    persistence.setState({ notice: error });
+    persistence.getState().openRaw("flow");
+    expect(persistence.getState().notice).toEqual(error);
+  });
+
+  it("opening_text_is_a_clean_start", () => {
+    const adapter = disk(yamlOf(10));
+    const { store, persistence } = setup({ adapter, dirty: true });
+    persistence.getState().openRaw("paste");
+    persistence.getState().openText(flow(7, "pasted"), "json");
+    expect(persistence.getState()).toMatchObject({ started: true, raw: "closed", adapter: null, needsPermission: false });
+    expect(store.getState()).toMatchObject({ source: null, format: "json", dirty: false, canUndo: false });
+    expect(store.getState().draft).toMatchObject({ revision: 7, goal: "pasted" });
+  });
+});
+
+describe("started", () => {
+  it("follows_a_successful_open_reload_or_new_flow", async () => {
+    const opened = setup({ d: { connectFile: async () => disk(yamlOf(3)) } });
+    expect(opened.persistence.getState().started).toBe(false);
+    await opened.persistence.getState().openFile();
+    expect(opened.persistence.getState().started).toBe(true);
+
+    const created = setup();
+    await created.persistence.getState().newFlow();
+    expect(created.persistence.getState().started).toBe(true);
+
+    const reloaded = setup({ adapter: disk(yamlOf(3)) });
+    await reloaded.persistence.getState().reload();
+    expect(reloaded.persistence.getState().started).toBe(true);
+  });
+
+  it("a_failed_open_does_not_start", async () => {
+    const { persistence } = setup({ d: { connectFile: async () => disk("a: [") } });
+    await persistence.getState().openFile();
+    expect(persistence.getState().started).toBe(false);
+    expect(persistence.getState().notice).toMatchObject({ kind: "error" });
+  });
+});
+
+describe("used-up revisions across files", () => {
+  const exportOnce = (store: ReturnType<typeof setup>["store"]) => {
+    store.getState().apply((f) => setMeta(f, { goal: "exported" }));
+    store.getState().noteExported(); // revision 11 left the page
+  };
+  const nextAfterEdit = (store: ReturnType<typeof setup>["store"]) => {
+    store.getState().apply((f) => setMeta(f, { goal: "after" }));
+    return store.getState().nextRevision();
+  };
+
+  it("reload_remembers_them", async () => {
+    const { store, persistence } = setup({ adapter: disk(yamlOf(10)) });
+    exportOnce(store);
+    store.getState().discard();
+    await persistence.getState().reload();
+    expect(nextAfterEdit(store)).toBe(12);
+  });
+
+  it("opening_the_same_file_again_remembers_them", async () => {
+    const { store, persistence } = setup({
+      fsSupported: false,
+      d: { pickFile: async () => ({ text: yamlOf(10), name: "flow.yaml" }) },
+    });
+    exportOnce(store);
+    store.getState().discard();
+    await persistence.getState().openFile();
+    expect(nextAfterEdit(store)).toBe(12);
+  });
+
+  it("another_file_starts_from_its_own_revision", async () => {
+    const { store, persistence } = setup({ d: { connectFile: async () => disk(yamlOf(3), "other.yaml") } });
+    exportOnce(store);
+    store.getState().discard();
+    await persistence.getState().openFile();
+    expect(nextAfterEdit(store)).toBe(4);
   });
 });
