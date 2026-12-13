@@ -4,6 +4,7 @@ __pycache__/
 .ruff_cache/
 
 .superpowers/
+docs/superpowers/
 node_modules/
 src/structured-flow/ui/.roundtrip/
 src/structured-flow/ui/test-results/
